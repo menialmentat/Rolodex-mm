@@ -2,6 +2,7 @@
 const DB_NAME = 'RolodexDB';
 const DB_VERSION = 2;
 const BACKUP_FILENAME = 'rolodex_backup.json';
+const DEFAULT_REMINDER_END_DATE = '2051-10-15';
 let db = null;
 
 let activeTab = 'home';
@@ -11,6 +12,9 @@ let currentAspect = 'Daily';
 let showReminderSummary = false;
 let selectedLongPressItem = null;
 let selectedEventPersons = [];
+let selectedPersonTypes = [];
+let selectedPeopleFilterTypes = [];
+let customPersonTypes = ['Family', 'Friend', 'Colleague', 'Client'];
 let customProjects = ['Default Tasks'];
 let customAspects = ['Daily'];
 let editingLogContext = null;
@@ -20,6 +24,12 @@ let journalSelectedDateStr = null;
 let journalSelectedLabels = [];
 let journalSearchQuery = '';
 let backupDirHandle = null;
+let expandedReminderAspect = null;
+let activeHabitReminderId = null;
+let activeHabitMonthDate = null;
+let eventQuarterOffset = 0;
+let eventsCalMonthDate = null;
+let cachedEvents = [];
 
 function parseLocalDate(dateStr) {
   if (!dateStr) return null;
@@ -215,6 +225,7 @@ function setupEventListeners() {
   });
   document.getElementById('update-from-backup-btn').addEventListener('click', updateDataFromBackup);
   document.getElementById('fallback-backup-file-input').addEventListener('change', handleFallbackBackupFileSelected);
+  document.getElementById('share-logs-btn')?.addEventListener('click', shareLogsDirectly);
 
   document.querySelectorAll('.sample-btn').forEach(btn => {
     btn.addEventListener('click', (e) => downloadSample(e.target.dataset.type));
@@ -254,6 +265,28 @@ function setupEventListeners() {
   document.getElementById('add-project-btn').addEventListener('click', addProjectPrompt);
 
   document.getElementById('event-form').addEventListener('submit', handleEventSubmit);
+  document.getElementById('prev-quarter-btn')?.addEventListener('click', () => {
+    eventQuarterOffset--;
+    renderEvents();
+  });
+  document.getElementById('next-quarter-btn')?.addEventListener('click', () => {
+    eventQuarterOffset++;
+    renderEvents();
+  });
+  document.getElementById('open-events-calendar-btn')?.addEventListener('click', openEventsCalendarModal);
+  document.getElementById('close-events-calendar-modal')?.addEventListener('click', () => {
+    document.getElementById('events-calendar-modal').classList.add('hidden');
+  });
+  document.getElementById('events-cal-prev-btn')?.addEventListener('click', () => {
+    if (!eventsCalMonthDate) eventsCalMonthDate = getTodayLocal();
+    eventsCalMonthDate = new Date(eventsCalMonthDate.getFullYear(), eventsCalMonthDate.getMonth() - 1, 1);
+    renderEventsCalendarModal();
+  });
+  document.getElementById('events-cal-next-btn')?.addEventListener('click', () => {
+    if (!eventsCalMonthDate) eventsCalMonthDate = getTodayLocal();
+    eventsCalMonthDate = new Date(eventsCalMonthDate.getFullYear(), eventsCalMonthDate.getMonth() + 1, 1);
+    renderEventsCalendarModal();
+  });
 
   document.getElementById('reminder-form').addEventListener('submit', handleReminderSubmit);
   document.querySelectorAll('.day-chip').forEach(chip => {
@@ -330,6 +363,7 @@ function setupEventListeners() {
 
   setupTaskPersonSearch();
   setupEventPersonSearch();
+  setupPersonTypeSearch();
 }
 
 function setupTabNavigation() {
@@ -427,37 +461,6 @@ function getStartOfWeek(d, weekOffset = 0) {
   return new Date(base.getFullYear(), base.getMonth(), diff);
 }
 
-function isReminderInWeek(r, startDate) {
-  const start = parseLocalDate(startDate);
-  for (let i = 0; i < 7; i++) {
-    const d = new Date(start);
-    d.setDate(d.getDate() + i);
-    if (isReminderOnDate(r, d)) return true;
-  }
-  return false;
-}
-
-function isReminderInMonth(r, targetDate) {
-  const d = parseLocalDate(targetDate);
-  const year = d.getFullYear();
-  const month = d.getMonth();
-  const daysInMonth = new Date(year, month + 1, 0).getDate();
-  for (let day = 1; day <= daysInMonth; day++) {
-    if (isReminderOnDate(r, new Date(year, month, day))) return true;
-  }
-  return false;
-}
-
-function isReminderInQuarter(r, targetDate) {
-  const d = parseLocalDate(targetDate);
-  const q = Math.floor(d.getMonth() / 3);
-  const startMonth = q * 3;
-  for (let m = startMonth; m < startMonth + 3; m++) {
-    if (isReminderInMonth(r, new Date(d.getFullYear(), m, 1))) return true;
-  }
-  return false;
-}
-
 function isTaskInWeek(t, startDate) {
   const start = parseLocalDate(startDate);
   for (let i = 0; i < 7; i++) {
@@ -500,16 +503,11 @@ function renderAgendaSummary(tasks, events, reminders) {
         todayEntries.push({ reminder: r, occ });
       });
 
-      if (isRoutine) {
-        todayOccs.forEach(occ => {
-          weekEntries.push({ reminder: r, occ });
-          monthEntries.push({ reminder: r, occ });
-          quarterEntries.push({ reminder: r, occ });
-        });
-      } else {
-        getReminderOccurrencesInWeek(r, weekStart).forEach(occ => weekEntries.push({ reminder: r, occ }));
-        getReminderOccurrencesInMonth(r, today).forEach(occ => monthEntries.push({ reminder: r, occ }));
-        getReminderOccurrencesInQuarter(r, today).forEach(occ => quarterEntries.push({ reminder: r, occ }));
+      if (!isRoutine) {
+        const excludeToday = (occList) => occList.filter(occ => occ.date !== todayStr);
+        excludeToday(getReminderOccurrencesInWeek(r, weekStart)).forEach(occ => weekEntries.push({ reminder: r, occ }));
+        excludeToday(getReminderOccurrencesInMonth(r, today)).forEach(occ => monthEntries.push({ reminder: r, occ }));
+        excludeToday(getReminderOccurrencesInQuarter(r, today)).forEach(occ => quarterEntries.push({ reminder: r, occ }));
       }
     });
 
@@ -597,6 +595,10 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+function escapeJsSingle(str) {
+  return String(str || '').replace(/\/g, '\\').replace(/'/g, "\'");
+}
+
 // --- TASKS TAB ---
 async function renderTasks() {
   const tasks = await getAll('tasks');
@@ -608,7 +610,7 @@ async function renderTasks() {
 
   const chipsContainer = document.getElementById('project-chips');
   chipsContainer.innerHTML = ['All', ...customProjects].map(p => `
-    <div class="chip ${currentProject === p ? 'active' : ''}" onclick="selectProject('${p.replace(/'/g, "\'")}')">${escapeHtml(p)}</div>
+    <div class="chip ${currentProject === p ? 'active' : ''}" onclick="selectProject('${escapeJsSingle(p)}')">${escapeHtml(p)}</div>
   `).join('');
 
   const projectSelect = document.getElementById('task-project');
@@ -695,19 +697,50 @@ function addProjectPrompt() {
   }
 }
 
-// --- EVENTS TAB ---
+// --- EVENTS TAB: Quarter Navigation & Calendar Modal ---
+function getTargetQuarterInfo(offset = 0) {
+  const now = getTodayLocal();
+  const baseQIndex = now.getFullYear() * 4 + Math.floor(now.getMonth() / 3) + offset;
+  const year = Math.floor(baseQIndex / 4);
+  const quarter = ((baseQIndex % 4) + 4) % 4;
+  const startMonth = quarter * 3;
+  return {
+    year,
+    quarter,
+    startMonth,
+    label: `Q${quarter + 1} ${year}`
+  };
+}
+
+function isEventInTargetQuarter(ev, year, quarter) {
+  if (!ev.date) return false;
+  const eDate = parseLocalDate(ev.date);
+  const startMonth = quarter * 3;
+  return eDate.getMonth() >= startMonth && eDate.getMonth() < startMonth + 3;
+}
+
 async function renderEvents() {
   const events = await getAll('events');
   const people = await getAll('people');
   window.cachedPeople = people;
+  cachedEvents = events;
 
-  const now = getTodayLocal();
-  const currentQuarterEvents = events.filter(ev => isEventInQuarterWithLead(ev, now));
+  const qInfo = getTargetQuarterInfo(eventQuarterOffset);
+  const labelEl = document.getElementById('events-quarter-label');
+  if (labelEl) {
+    labelEl.textContent = eventQuarterOffset === 0 ? `${qInfo.label} (Current)` : qInfo.label;
+  }
 
+  const quarterEvents = events.filter(ev => isEventInTargetQuarter(ev, qInfo.year, qInfo.quarter));
   const eventsList = document.getElementById('events-list');
   eventsList.innerHTML = '';
 
-  currentQuarterEvents.forEach(ev => {
+  if (!quarterEvents.length) {
+    eventsList.innerHTML = `<div class="text-muted" style="font-size:13px;">No events scheduled for ${qInfo.label}.</div>`;
+    return;
+  }
+
+  quarterEvents.forEach(ev => {
     const item = document.createElement('div');
     item.className = 'list-item';
     item.innerHTML = `
@@ -719,6 +752,66 @@ async function renderEvents() {
     addLongPressHandler(item, () => openActionModal('events', ev));
     eventsList.appendChild(item);
   });
+}
+
+function openEventsCalendarModal() {
+  const qInfo = getTargetQuarterInfo(eventQuarterOffset);
+  eventsCalMonthDate = new Date(qInfo.year, qInfo.startMonth, 1);
+  const detailsBox = document.getElementById('events-cal-day-details');
+  if (detailsBox) detailsBox.innerHTML = '';
+  document.getElementById('events-calendar-modal').classList.remove('hidden');
+  renderEventsCalendarModal();
+}
+
+function renderEventsCalendarModal() {
+  const base = eventsCalMonthDate || getTodayLocal();
+  const year = base.getFullYear();
+  const month = base.getMonth();
+
+  document.getElementById('events-cal-month-label').textContent =
+    new Date(year, month, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+
+  const grid = document.getElementById('events-calendar-grid');
+  grid.innerHTML = '';
+
+  ['M', 'T', 'W', 'T', 'F', 'S', 'S'].forEach(d => {
+    const el = document.createElement('div');
+    el.className = 'habit-cal-dow';
+    el.textContent = d;
+    grid.appendChild(el);
+  });
+
+  const firstOfMonth = new Date(year, month, 1);
+  const mondayOffset = (firstOfMonth.getDay() + 6) % 7;
+  const gridStart = new Date(year, month, 1 - mondayOffset);
+
+  for (let i = 0; i < 42; i++) {
+    const cellDate = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i);
+    const inMonth = cellDate.getMonth() === month;
+    const matchingEvents = cachedEvents.filter(ev => isEventOnDate(ev, cellDate));
+
+    const cell = document.createElement('div');
+    cell.className = 'habit-cal-day';
+    if (!inMonth) cell.classList.add('muted-day');
+    if (matchingEvents.length > 0) {
+      cell.classList.add('has-event');
+      cell.title = `${matchingEvents.length} event(s) — click for details`;
+      cell.addEventListener('click', () => {
+        const detailBox = document.getElementById('events-cal-day-details');
+        detailBox.innerHTML = `
+          <h4>${cellDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</h4>
+          ${matchingEvents.map(ev => `
+            <div class="day-log-entry">
+              <strong>${escapeHtml(ev.type)}</strong>: ${escapeHtml(ev.persons && ev.persons.length ? ev.persons.join(', ') : 'Event')}
+              <div class="item-details">Date: ${escapeHtml(ev.date)}</div>
+            </div>
+          `).join('')}
+        `;
+      });
+    }
+    cell.textContent = cellDate.getDate();
+    grid.appendChild(cell);
+  }
 }
 
 async function handleEventSubmit(e) {
@@ -771,23 +864,7 @@ function isEventInQuarter(ev, today) {
   return Math.floor(tDate.getMonth() / 3) === Math.floor(eDate.getMonth() / 3);
 }
 
-function isEventInQuarterWithLead(ev, today) {
-  if (!ev.date) return false;
-  const tDate = parseLocalDate(today);
-  const leadStart = new Date(tDate);
-  leadStart.setDate(leadStart.getDate() - 3);
-  const eDate = parseLocalDate(ev.date);
-  const currentQ = Math.floor(tDate.getMonth() / 3);
-  const eventQ = Math.floor(eDate.getMonth() / 3);
-  return (currentQ === eventQ) || (eDate >= leadStart && eDate <= tDate);
-}
-
 // --- REMINDERS TAB: End Date, Aspect Collapsible Groups, Habit Calendar Modal & Completion ---
-const DEFAULT_REMINDER_END_DATE = '2051-10-15';
-let expandedReminderAspect = null;
-let activeHabitReminderId = null;
-let activeHabitMonthDate = null;
-
 function generateReminderOccurrences(reminder) {
   const occurrences = [];
   const start = parseLocalDate(reminder.startDate);
@@ -1041,7 +1118,7 @@ async function renderReminders() {
 
   const chipsContainer = document.getElementById('aspect-chips');
   chipsContainer.innerHTML = customAspects.map(a => `
-    <div class="chip ${currentAspect === a ? 'active' : ''}" onclick="selectAspect('${a.replace(/'/g, "\'")}')">${escapeHtml(a)}</div>
+    <div class="chip ${currentAspect === a ? 'active' : ''}" onclick="selectAspect('${escapeJsSingle(a)}')">${escapeHtml(a)}</div>
   `).join('');
 
   const aspectSelect = document.getElementById('reminder-aspect');
@@ -1149,7 +1226,128 @@ async function handleReminderSubmit(e) {
   renderHome();
 }
 
-// --- PEOPLE TAB ---
+// --- PEOPLE TAB: Free-entry Types & Multi-Select Type Filters ---
+function getPersonTypesList(person) {
+  if (!person) return [];
+  if (Array.isArray(person.types)) {
+    return person.types.map(t => String(t).trim()).filter(Boolean);
+  }
+  if (person.type) {
+    return [String(person.type).trim()].filter(Boolean);
+  }
+  return [];
+}
+
+function getKnownPersonTypes(people = []) {
+  const set = new Set(customPersonTypes);
+  people.forEach(p => {
+    getPersonTypesList(p).forEach(t => set.add(t));
+  });
+  return [...set].sort((a, b) => a.localeCompare(b));
+}
+
+function addPersonTypeTag(rawType) {
+  const clean = String(rawType || '').trim();
+  if (!clean) return;
+  if (!customPersonTypes.includes(clean)) {
+    customPersonTypes.push(clean);
+  }
+  if (!selectedPersonTypes.includes(clean)) {
+    selectedPersonTypes.push(clean);
+    renderPersonTypeTags();
+  }
+  const inp = document.getElementById('person-type-input');
+  const drop = document.getElementById('person-type-results');
+  if (inp) inp.value = '';
+  if (drop) drop.classList.add('hidden');
+}
+
+function removePersonTypeTag(typeName) {
+  selectedPersonTypes = selectedPersonTypes.filter(t => t !== typeName);
+  renderPersonTypeTags();
+}
+
+function renderPersonTypeTags() {
+  const container = document.getElementById('person-type-tags');
+  if (!container) return;
+  container.innerHTML = selectedPersonTypes.map(t => `
+    <span class="tag-chip">${escapeHtml(t)} <span class="remove-tag" onclick="removePersonTypeTag('${escapeJsSingle(t)}')">&times;</span></span>
+  `).join('');
+}
+
+function setupPersonTypeSearch() {
+  const input = document.getElementById('person-type-input');
+  const dropdown = document.getElementById('person-type-results');
+  if (!input || !dropdown) return;
+
+  const renderDropdown = () => {
+    const raw = input.value.trim();
+    const q = raw.toLowerCase();
+    const known = getKnownPersonTypes(window.cachedPeople || []);
+    const matches = known.filter(t => t.toLowerCase().includes(q) && !selectedPersonTypes.includes(t));
+
+    let html = matches.map(t => `
+      <div class="search-result-item" onclick="addPersonTypeTag('${escapeJsSingle(t)}')">${escapeHtml(t)}</div>
+    `).join('');
+
+    if (raw && !known.some(t => t.toLowerCase() === q)) {
+      html += `<div class="search-result-item" onclick="addPersonTypeTag('${escapeJsSingle(raw)}')">+ Add new type "${escapeHtml(raw)}"</div>`;
+    }
+
+    if (!html) {
+      html = '<div class="search-result-item text-muted">Type a new type and press Enter</div>';
+    }
+
+    dropdown.innerHTML = html;
+    dropdown.classList.remove('hidden');
+  };
+
+  input.addEventListener('focus', renderDropdown);
+  input.addEventListener('input', renderDropdown);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ',') {
+      e.preventDefault();
+      const val = input.value.replace(/,/g, '').trim();
+      if (val) addPersonTypeTag(val);
+    }
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#person-type-picker')) {
+      dropdown.classList.add('hidden');
+    }
+  });
+}
+
+function togglePeopleTypeFilter(typeName) {
+  if (typeName === '__ALL__') {
+    selectedPeopleFilterTypes = [];
+    renderPeople();
+    return;
+  }
+  if (selectedPeopleFilterTypes.includes(typeName)) {
+    selectedPeopleFilterTypes = selectedPeopleFilterTypes.filter(t => t !== typeName);
+  } else {
+    selectedPeopleFilterTypes.push(typeName);
+  }
+  renderPeople();
+}
+
+function renderPeopleTypeFilterChips(people) {
+  const container = document.getElementById('people-type-filters');
+  if (!container) return;
+  const knownTypes = getKnownPersonTypes(people);
+  const isAllActive = selectedPeopleFilterTypes.length === 0;
+
+  container.innerHTML = `
+    <button type="button" class="chip ${isAllActive ? 'active' : ''}" onclick="togglePeopleTypeFilter('__ALL__')">All Types</button>
+    ${knownTypes.map(t => {
+      const active = selectedPeopleFilterTypes.includes(t);
+      return `<button type="button" class="chip ${active ? 'active' : ''}" onclick="togglePeopleTypeFilter('${escapeJsSingle(t)}')">${escapeHtml(t)}</button>`;
+    }).join('')}
+  `;
+}
+
 function openFullPhotoModal(src, title = 'Photo') {
   if (!src) return;
   document.getElementById('photo-viewer-title').textContent = title;
@@ -1162,9 +1360,9 @@ async function handlePersonPhotoInputChange(e) {
   const file = e.target.files && e.target.files[0];
   if (file) {
     const dataUrl = await readAsDataURL(file);
-    preview.innerHTML = `<img src="${dataUrl}" alt="Photo preview" onclick="openFullPhotoModal('${dataUrl.replace(/'/g, "\'")}', 'Photo Preview')">`;
+    preview.innerHTML = `<img src="${dataUrl}" alt="Photo preview" onclick="openFullPhotoModal('${escapeJsSingle(dataUrl)}', 'Photo Preview')">`;
   } else if (editingPersonPhoto) {
-    preview.innerHTML = `<img src="${editingPersonPhoto}" alt="Photo preview" onclick="openFullPhotoModal('${editingPersonPhoto.replace(/'/g, "\'")}', 'Photo Preview')">`;
+    preview.innerHTML = `<img src="${editingPersonPhoto}" alt="Photo preview" onclick="openFullPhotoModal('${escapeJsSingle(editingPersonPhoto)}', 'Photo Preview')">`;
   } else {
     preview.innerHTML = '';
   }
@@ -1174,17 +1372,29 @@ async function renderPeople() {
   const people = await getAll('people');
   const tasks = await getAll('tasks');
   const events = await getAll('events');
+  window.cachedPeople = people;
+
+  renderPeopleTypeFilterChips(people);
 
   const q = peopleSearchQuery;
-  const filteredPeople = q
+  let filteredPeople = q
     ? people.filter(p => {
+        const pTypes = getPersonTypesList(p);
         const inName = (p.name || '').toLowerCase().includes(q);
         const inCode = (p.code || '').toLowerCase().includes(q);
+        const inTypes = pTypes.some(t => t.toLowerCase().includes(q));
         const inPhones = Array.isArray(p.phones) && p.phones.some(ph => String(ph).toLowerCase().includes(q));
         const inEmails = Array.isArray(p.emails) && p.emails.some(em => String(em).toLowerCase().includes(q));
-        return inName || inCode || inPhones || inEmails;
+        return inName || inCode || inTypes || inPhones || inEmails;
       })
     : [...people];
+
+  if (selectedPeopleFilterTypes.length > 0) {
+    filteredPeople = filteredPeople.filter(p => {
+      const pTypes = getPersonTypesList(p);
+      return pTypes.some(t => selectedPeopleFilterTypes.includes(t));
+    });
+  }
 
   filteredPeople.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
 
@@ -1192,8 +1402,7 @@ async function renderPeople() {
   peopleList.innerHTML = '';
 
   if (!filteredPeople.length) {
-    peopleList.innerHTML = `<div class="text-muted" style="font-size:13px;">${q ? 'No matching people found.' : 'No contacts added yet.'}</div>`;
-    window.cachedPeople = people;
+    peopleList.innerHTML = `<div class="text-muted" style="font-size:13px;">${(q || selectedPeopleFilterTypes.length) ? 'No matching people found.' : 'No contacts added yet.'}</div>`;
     return;
   }
 
@@ -1222,6 +1431,7 @@ async function renderPeople() {
       header.appendChild(avatar);
     }
 
+    const pTypes = getPersonTypesList(p);
     const infoCol = document.createElement('div');
     const titleDiv = document.createElement('div');
     titleDiv.className = 'item-title';
@@ -1231,6 +1441,14 @@ async function renderPeople() {
     codeDiv.textContent = p.code || '';
     infoCol.appendChild(titleDiv);
     infoCol.appendChild(codeDiv);
+
+    if (pTypes.length) {
+      const typesRow = document.createElement('div');
+      typesRow.className = 'person-types-row';
+      typesRow.innerHTML = pTypes.map(t => `<span class="journal-label-badge">${escapeHtml(t)}</span>`).join('');
+      infoCol.appendChild(typesRow);
+    }
+
     header.appendChild(infoCol);
 
     item.appendChild(header);
@@ -1238,8 +1456,6 @@ async function renderPeople() {
     addLongPressHandler(item, () => openActionModal('people', p));
     peopleList.appendChild(item);
   });
-
-  window.cachedPeople = people;
 }
 
 function addDynamicField(containerId, name, value = '') {
@@ -1300,6 +1516,7 @@ async function handlePersonSubmit(e) {
   const person = {
     code,
     name: document.getElementById('person-name').value.trim(),
+    types: [...selectedPersonTypes],
     photo: photoData,
     phones,
     emails,
@@ -1311,6 +1528,8 @@ async function handlePersonSubmit(e) {
 
   await saveItem('people', person);
   editingPersonPhoto = null;
+  selectedPersonTypes = [];
+  renderPersonTypeTags();
   document.getElementById('person-form').reset();
   document.getElementById('person-id').value = '';
   document.getElementById('person-serial-code').value = '';
@@ -1349,6 +1568,7 @@ function showPersonDetails(p, allPeople, tasks, events) {
 
   const personTasks = tasks.filter(t => t.assigned == p.id);
   const personEvents = events.filter(ev => ev.persons && ev.persons.includes(p.name));
+  const pTypes = getPersonTypesList(p);
 
   let relHtml = '';
   if (p.relationships && p.relationships.length) {
@@ -1372,13 +1592,18 @@ function showPersonDetails(p, allPeople, tasks, events) {
     : '<p class="text-muted">None</p>';
 
   const photoHtml = p.photo
-    ? `<img src="${p.photo}" style="width:88px;height:88px;border-radius:50%;object-fit:cover;" class="clickable-photo" alt="${escapeHtml(p.name)}" title="Tap for full image" onclick="openFullPhotoModal('${p.photo.replace(/'/g, "\'")}', '${escapeHtml(p.name).replace(/'/g, "\'")} (${escapeHtml(p.code)})')">`
+    ? `<img src="${p.photo}" style="width:88px;height:88px;border-radius:50%;object-fit:cover;" class="clickable-photo" alt="${escapeHtml(p.name)}" title="Tap for full image" onclick="openFullPhotoModal('${escapeJsSingle(p.photo)}', '${escapeJsSingle(p.name)} (${escapeJsSingle(p.code)})')">`
     : `<div style="font-size:40px;">👤</div>`;
+
+  const typesHtml = pTypes.length
+    ? `<div class="person-types-row" style="justify-content:center; margin-top:6px;">${pTypes.map(t => `<span class="journal-label-badge">${escapeHtml(t)}</span>`).join('')}</div>`
+    : '';
 
   body.innerHTML = `
     <div style="text-align:center; margin-bottom:12px;">
       ${photoHtml}
       <h2>${escapeHtml(p.name)} (${escapeHtml(p.code)})</h2>
+      ${typesHtml}
     </div>
     <h4>Phone Numbers</h4>
     ${phonesHtml}
@@ -1545,13 +1770,18 @@ function editItem(storeName, item) {
     });
   } else if (storeName === 'people') {
     editingPersonPhoto = item.photo || null;
+    selectedPersonTypes = getPersonTypesList(item);
+    selectedPersonTypes.forEach(t => {
+      if (!customPersonTypes.includes(t)) customPersonTypes.push(t);
+    });
+    renderPersonTypeTags();
     document.getElementById('person-id').value = item.id;
     document.getElementById('person-serial-code').value = item.code;
     document.getElementById('person-name').value = item.name;
     document.getElementById('person-notes').value = item.notes || '';
     const preview = document.getElementById('person-photo-preview');
     preview.innerHTML = item.photo
-      ? `<img src="${item.photo}" alt="Photo preview" onclick="openFullPhotoModal('${item.photo.replace(/'/g, "\'")}', '${escapeHtml(item.name).replace(/'/g, "\'")}')">`
+      ? `<img src="${item.photo}" alt="Photo preview" onclick="openFullPhotoModal('${escapeJsSingle(item.photo)}', '${escapeJsSingle(item.name)}')">`
       : '';
 
     const pContainer = document.getElementById('phones-container');
@@ -1568,7 +1798,7 @@ function editItem(storeName, item) {
   }
 }
 
-// --- SETTINGS & FOLDER AUTO/MANUAL BACKUP ---
+// --- SETTINGS, SHARE LOGS & FOLDER AUTO/MANUAL BACKUP ---
 function renderSettingsDropdowns() {
   const pSelect = document.getElementById('settings-delete-project-select');
   pSelect.innerHTML = customProjects.filter(p => p !== 'Default Tasks').map(p => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join('') || '<option value="">No custom projects</option>';
@@ -1599,12 +1829,65 @@ function deleteSelectedAspect() {
   }
 }
 
+async function shareLogsDirectly() {
+  const allLogs = await getAll('dayLogs');
+  const sortedDates = allLogs
+    .map(rec => ({ date: rec.date, entries: normalizeDayLogEntries(rec) }))
+    .filter(d => d.entries.length > 0)
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  if (!sortedDates.length) {
+    alert('No log entries available to share.');
+    return;
+  }
+
+  const formattedText = sortedDates.map(({ date, entries }) => {
+    const lines = entries
+      .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+      .map(en => `- [${formatEntryTime(en.createdAt)}] (${en.label || 'General'}) ${en.text}`);
+    return `=== ${date} ===
+${lines.join('
+')}`;
+  }).join('
+
+');
+
+  if (navigator.share) {
+    try {
+      await navigator.share({
+        title: 'Rolodex Logs',
+        text: formattedText
+      });
+      return;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+  }
+
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText(formattedText);
+      alert('Logs copied to clipboard.');
+      return;
+    } catch (_) {}
+  }
+
+  const blob = new Blob([formattedText], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `rolodex_logs_${toIsoDateStr(getTodayLocal())}.txt`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 async function buildFullBackupPayload() {
   return {
     version: DB_VERSION,
     exportedAt: new Date().toISOString(),
     customProjects,
     customAspects,
+    customPersonTypes,
     tasks: await getAll('tasks'),
     events: await getAll('events'),
     reminders: await getAll('reminders'),
@@ -1620,6 +1903,9 @@ async function applyBackupPayload(data) {
   }
   if (Array.isArray(data.customAspects) && data.customAspects.length) {
     customAspects = [...new Set(['Daily', ...data.customAspects])];
+  }
+  if (Array.isArray(data.customPersonTypes) && data.customPersonTypes.length) {
+    customPersonTypes = [...new Set([...customPersonTypes, ...data.customPersonTypes])];
   }
   if (Array.isArray(data.tasks)) {
     for (const item of data.tasks) await saveItem('tasks', item);
@@ -1787,7 +2073,7 @@ function downloadSample(type) {
   } else if (type === 'reminders') {
     sampleData = [{ title: 'Sample Reminder', startDate: '2026-01-01', aspect: 'Daily', weeksInterval: 1, days: [1, 3, 5] }];
   } else if (type === 'people') {
-    sampleData = [{ code: 'P00001', name: 'John Doe', phones: ['1234567890'], emails: ['john@example.com'], notes: 'Sample note' }];
+    sampleData = [{ code: 'P00001', name: 'John Doe', types: ['Friend'], phones: ['1234567890'], emails: ['john@example.com'], notes: 'Sample note' }];
   }
 
   const blob = new Blob([JSON.stringify(sampleData, null, 2)], { type: 'application/json' });
@@ -1815,7 +2101,7 @@ function setupTaskPersonSearch() {
       resultsDiv.innerHTML = '<div class="search-result-item text-muted">No matches</div>';
     } else {
       resultsDiv.innerHTML = filtered.map(p => `
-        <div class="search-result-item" onclick="selectTaskPerson('${p.id}', '${p.name.replace(/'/g, "\'")}')">
+        <div class="search-result-item" onclick="selectTaskPerson('${p.id}', '${escapeJsSingle(p.name)}')">
           ${escapeHtml(p.name)} (${escapeHtml(p.code)})
         </div>
       `).join('');
@@ -1851,7 +2137,7 @@ function setupEventPersonSearch() {
       resultsDiv.innerHTML = '<div class="search-result-item text-muted">No matches</div>';
     } else {
       resultsDiv.innerHTML = filtered.map(p => `
-        <div class="search-result-item" onclick="addEventPersonTag('${p.name.replace(/'/g, "\'")}')">
+        <div class="search-result-item" onclick="addEventPersonTag('${escapeJsSingle(p.name)}')">
           ${escapeHtml(p.name)} (${escapeHtml(p.code)})
         </div>
       `).join('');
@@ -1884,7 +2170,7 @@ function renderEventPersonTags() {
   const container = document.getElementById('event-selected-tags');
   if (!container) return;
   container.innerHTML = selectedEventPersons.map(n => `
-    <span class="tag-chip">${escapeHtml(n)} <span class="remove-tag" onclick="removeEventPersonTag('${n.replace(/'/g, "\'")}')">&times;</span></span>
+    <span class="tag-chip">${escapeHtml(n)} <span class="remove-tag" onclick="removeEventPersonTag('${escapeJsSingle(n)}')">&times;</span></span>
   `).join('');
 }
 
@@ -1960,10 +2246,10 @@ async function toggleTaskFinishedFromDayModal(taskId, dayName, dateStr, dayEvent
   await showDayDetails(dayName, dateStr, allTasks, dayEvents, dayReminders, targetDateObj);
 }
 
-function renderClickableTasksHtml(taskList, dayName, dateStr, dayEvents, dayReminders, targetDateObj) {
+function renderClickableTasksHtml(taskList, dayName, dateStr) {
   if (!taskList.length) return '<p class="text-muted">None</p>';
   return taskList.map(t => `
-    <div class="day-task-clickable ${t.completed ? 'completed' : ''}" onclick="toggleTaskFinishedFromDayModal(${t.id}, '${dayName.replace(/'/g, "\'")}', '${dateStr}', window._lastDayModalEvents || [], window._lastDayModalReminders || [], window._lastDayModalDateObj || null)">
+    <div class="day-task-clickable ${t.completed ? 'completed' : ''}" onclick="toggleTaskFinishedFromDayModal(${t.id}, '${escapeJsSingle(dayName)}', '${dateStr}', window._lastDayModalEvents || [], window._lastDayModalReminders || [], window._lastDayModalDateObj || null)">
       ${t.completed ? '✓ ' : '• '}<strong>${escapeHtml(t.title)}</strong> [${escapeHtml(t.project)}]
     </div>
   `).join('');
@@ -1994,16 +2280,16 @@ async function showDayDetails(dayName, dateStr, allOrDayTasks, events, reminders
   editingLogContext = null;
 
   let html = `<h4>Day Tasks</h4>`;
-  html += renderClickableTasksHtml(dayOnlyTasks, dayName, dateStr, events, reminders, dateObj);
+  html += renderClickableTasksHtml(dayOnlyTasks, dayName, dateStr);
 
   html += `<h4 style="margin-top:10px;">Week Tasks</h4>`;
-  html += renderClickableTasksHtml(weekTasks, dayName, dateStr, events, reminders, dateObj);
+  html += renderClickableTasksHtml(weekTasks, dayName, dateStr);
 
   html += `<h4 style="margin-top:10px;">Month Tasks</h4>`;
-  html += renderClickableTasksHtml(monthTasks, dayName, dateStr, events, reminders, dateObj);
+  html += renderClickableTasksHtml(monthTasks, dayName, dateStr);
 
   html += `<h4 style="margin-top:10px;">Quarter Tasks</h4>`;
-  html += renderClickableTasksHtml(quarterTasks, dayName, dateStr, events, reminders, dateObj);
+  html += renderClickableTasksHtml(quarterTasks, dayName, dateStr);
 
   html += `<h4 style="margin-top:10px;">Events</h4>`;
   html += events.length ? events.map(ev => `<p>• ${escapeHtml(ev.type)}: ${escapeHtml(ev.persons ? ev.persons.join(', ') : '')}</p>`).join('') : '<p class="text-muted">None</p>';
@@ -2018,7 +2304,10 @@ async function showDayDetails(dayName, dateStr, allOrDayTasks, events, reminders
       <h4>Day Logs</h4>
       <div id="day-log-entries-list"></div>
       <div id="day-log-edit-form" class="hidden">
-        <input type="text" id="day-log-label-input" placeholder="Custom label (e.g. Work, Health, Reflection)..." style="margin-top:6px;">
+        <div class="searchable-select-container" id="day-log-label-picker" style="margin-top:6px;">
+          <input type="text" id="day-log-label-input" placeholder="Custom label (e.g. Work, Health, Reflection)..." autocomplete="off">
+          <div id="day-log-label-results" class="search-results-dropdown hidden"></div>
+        </div>
         <textarea id="day-log-input" class="day-log-textarea" placeholder="Write a log entry..."></textarea>
         <div class="day-log-actions">
           <button type="button" id="save-day-log-btn" class="btn btn-primary btn-sm" onclick="saveDayLogEntry('${dateStr}')">Save Log</button>
@@ -2034,7 +2323,50 @@ async function showDayDetails(dayName, dateStr, allOrDayTasks, events, reminders
   modal.classList.remove('hidden');
 }
 
-function openNewDayLogInput(prefillText = '', logId = null, dateStr = null, prefillLabel = '') {
+async function getAllPreviousLogLabels() {
+  const logs = await getAll('dayLogs');
+  const set = new Set(['General']);
+  logs.forEach(rec => {
+    normalizeDayLogEntries(rec).forEach(en => {
+      if (en.label) set.add(String(en.label).trim());
+    });
+  });
+  return [...set].sort((a, b) => a.localeCompare(b));
+}
+
+function selectDayLogLabel(label) {
+  const inp = document.getElementById('day-log-label-input');
+  const drop = document.getElementById('day-log-label-results');
+  if (inp) inp.value = label;
+  if (drop) drop.classList.add('hidden');
+}
+
+async function bindDayLogLabelPicker() {
+  const inp = document.getElementById('day-log-label-input');
+  const drop = document.getElementById('day-log-label-results');
+  if (!inp || !drop) return;
+
+  const labels = await getAllPreviousLogLabels();
+  const renderMatches = () => {
+    const q = inp.value.trim().toLowerCase();
+    const matches = labels.filter(l => l.toLowerCase().includes(q));
+    drop.innerHTML = matches.length
+      ? matches.map(l => `<div class="search-result-item" onclick="selectDayLogLabel('${escapeJsSingle(l)}')">${escapeHtml(l)}</div>`).join('')
+      : '<div class="search-result-item text-muted">New label will be saved</div>';
+    drop.classList.remove('hidden');
+  };
+
+  inp.onfocus = renderMatches;
+  inp.oninput = renderMatches;
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#day-log-label-picker')) {
+      drop.classList.add('hidden');
+    }
+  });
+}
+
+async function openNewDayLogInput(prefillText = '', logId = null, dateStr = null, prefillLabel = '') {
   editingLogContext = logId && dateStr ? { id: logId, date: dateStr } : null;
   const form = document.getElementById('day-log-edit-form');
   const labelInput = document.getElementById('day-log-label-input');
@@ -2046,6 +2378,7 @@ function openNewDayLogInput(prefillText = '', logId = null, dateStr = null, pref
   input.value = prefillText;
   form.classList.remove('hidden');
   if (addBtn) addBtn.classList.add('hidden');
+  await bindDayLogLabelPicker();
   input.focus();
 }
 
@@ -2055,8 +2388,10 @@ function cancelDayLogEdit() {
   const labelInput = document.getElementById('day-log-label-input');
   const input = document.getElementById('day-log-input');
   const addBtn = document.getElementById('add-day-log-btn');
+  const drop = document.getElementById('day-log-label-results');
   if (labelInput) labelInput.value = '';
   if (input) input.value = '';
+  if (drop) drop.classList.add('hidden');
   if (form) form.classList.add('hidden');
   if (addBtn) addBtn.classList.remove('hidden');
 }
@@ -2194,7 +2529,7 @@ async function renderJournal() {
     <button type="button" class="chip ${isAllActive ? 'active' : ''}" onclick="toggleJournalLabelFilter('__ALL__')">All</button>
     ${labels.map(lbl => {
       const active = journalSelectedLabels.includes(lbl);
-      return `<button type="button" class="chip ${active ? 'active' : ''}" onclick="toggleJournalLabelFilter('${lbl.replace(/'/g, "\'")}')">${escapeHtml(lbl)}</button>`;
+      return `<button type="button" class="chip ${active ? 'active' : ''}" onclick="toggleJournalLabelFilter('${escapeJsSingle(lbl)}')">${escapeHtml(lbl)}</button>`;
     }).join('')}
   `;
 

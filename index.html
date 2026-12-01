@@ -164,7 +164,7 @@
               </select>
             </div>
             <div class="form-group">
-              <label for="event-date">Date (Day & Month):</label>
+              <label for="event-date">Date (Day &amp; Month):</label>
               <input type="date" id="event-date" required>
             </div>
             <button type="submit" class="btn btn-primary" id="save-event-btn">Save Event</button>
@@ -172,8 +172,31 @@
         </div>
 
         <div class="card list-card">
-          <h2>Events Scheduled (Current Quarter)</h2>
+          <div class="agenda-header-row">
+            <h2 id="events-quarter-heading">Events Scheduled</h2>
+            <button type="button" id="open-events-calendar-btn" class="btn-sm" title="Open Events Calendar">📅</button>
+          </div>
+          <div class="week-nav-bar" style="margin-top: 8px;">
+            <button type="button" id="prev-quarter-btn" class="nav-arrow">&lt; Back</button>
+            <span id="events-quarter-label" class="week-label">Current Quarter</span>
+            <button type="button" id="next-quarter-btn" class="nav-arrow">Next &gt;</button>
+          </div>
           <div id="events-list" class="item-list"></div>
+        </div>
+
+        <!-- Events Calendar Modal -->
+        <div id="events-calendar-modal" class="modal hidden">
+          <div class="modal-content">
+            <span class="close-modal" id="close-events-calendar-modal">&times;</span>
+            <h2 id="events-cal-title">Events Calendar</h2>
+            <div class="habit-cal-nav">
+              <button type="button" id="events-cal-prev-btn" class="btn-sm">&lt; Prev</button>
+              <span id="events-cal-month-label" class="habit-cal-month-label"></span>
+              <button type="button" id="events-cal-next-btn" class="btn-sm">Next &gt;</button>
+            </div>
+            <div id="events-calendar-grid" class="habit-cal-grid"></div>
+            <div id="events-cal-day-details" style="margin-top: 12px;"></div>
+          </div>
         </div>
       </section>
 
@@ -272,6 +295,14 @@
               <input type="text" id="person-name" required placeholder="Contact name...">
             </div>
             <div class="form-group">
+              <label for="person-type-input">Person Type(s):</label>
+              <div class="searchable-multi-select" id="person-type-picker">
+                <input type="text" id="person-type-input" placeholder="Search type or press Enter to add new type..." autocomplete="off">
+                <div id="person-type-tags" class="selected-tags-container"></div>
+                <div id="person-type-results" class="search-results-dropdown hidden"></div>
+              </div>
+            </div>
+            <div class="form-group">
               <label for="person-photo-input">Photo:</label>
               <input type="file" id="person-photo-input" accept="image/*">
               <div id="person-photo-preview" class="photo-preview"></div>
@@ -302,7 +333,10 @@
         <div class="card list-card">
           <h2>People Directory</h2>
           <div class="form-group">
-            <input type="text" id="people-search-input" placeholder="Search people by name, code, phone, email..." autocomplete="off">
+            <input type="text" id="people-search-input" placeholder="Search people by name, code, phone, email, type..." autocomplete="off">
+          </div>
+          <div class="form-group">
+            <div id="people-type-filters" class="journal-label-chips"></div>
           </div>
           <div id="people-list" class="item-list"></div>
         </div>
@@ -349,10 +383,10 @@
     <div id="settings-modal" class="modal hidden">
       <div class="modal-content">
         <span class="close-modal" id="close-settings-modal">&times;</span>
-        <h2>Settings & Backup</h2>
+        <h2>Settings &amp; Backup</h2>
 
         <div class="settings-section">
-          <h3>Manage Custom Lists & Projects</h3>
+          <h3>Manage Custom Lists &amp; Projects</h3>
           <div class="form-group">
             <label for="settings-delete-project-select">Delete Custom Project:</label>
             <div class="inline-select-btn">
@@ -371,7 +405,7 @@
         <hr>
 
         <div class="settings-section">
-          <h3>Folder Auto & Manual Backup</h3>
+          <h3>Folder Auto &amp; Manual Backup</h3>
           <div id="backup-folder-status" class="backup-status-text">No backup folder selected.</div>
           <div id="backup-last-run-status" class="backup-status-text">Last daily auto-backup: Never</div>
           <div class="backup-btn-stack">
@@ -380,6 +414,14 @@
             <button type="button" id="update-from-backup-btn" class="btn btn-secondary">Update Data from Backup</button>
           </div>
           <input type="file" id="fallback-backup-file-input" accept=".json" class="hidden">
+        </div>
+        <hr>
+
+        <div class="settings-section">
+          <h3>Share Logs</h3>
+          <div class="backup-btn-stack">
+            <button type="button" id="share-logs-btn" class="btn btn-secondary">Share Logs</button>
+          </div>
         </div>
         <hr>
 
