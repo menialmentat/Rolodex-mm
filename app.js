@@ -6,6 +6,7 @@ let db = null;
 
 let activeTab = 'home';
 let currentWeekOffset = 0;
+let currentQuarterOffset = 0;
 let currentProject = 'All';
 let currentAspect = 'Daily';
 let showReminderSummary = false;
@@ -16,6 +17,8 @@ let customAspects = ['Daily'];
 let editingLogContext = null;
 let editingPersonPhoto = null;
 let peopleSearchQuery = '';
+let customPersonTypes = ['General'];
+let currentPersonType = 'All';
 let journalSelectedDateStr = null;
 let journalSelectedLabels = [];
 let journalSearchQuery = '';
@@ -188,7 +191,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   journalSelectedDateStr = toIsoDateStr(todayLocal);
   const badgeEl = document.getElementById('header-today-badge');
   if (badgeEl) {
-    badgeEl.textContent = getSecondaryCalendarKey(todayLocal);
+    badgeEl.textContent = todayLocal.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
   }
   await initDB();
   registerServiceWorker();
@@ -218,12 +221,9 @@ function setupEventListeners() {
   document.getElementById('push-backup-btn').addEventListener('click', () => {
     if (confirm('Push current app data to backup?')) pushBackupToFolder(false);
   });
+  document.getElementById('share-backup-btn')?.addEventListener('click', shareBackupFile);
   document.getElementById('update-from-backup-btn').addEventListener('click', updateDataFromBackup);
   document.getElementById('fallback-backup-file-input').addEventListener('change', handleFallbackBackupFileSelected);
-
-  document.querySelectorAll('.sample-btn').forEach(btn => {
-    btn.addEventListener('click', (e) => downloadSample(e.target.dataset.type));
-  });
 
   const summaryToggle = document.getElementById('home-summary-toggle');
   if (summaryToggle) {
@@ -290,9 +290,7 @@ function setupEventListeners() {
   document.getElementById('prev-week-btn').addEventListener('click', () => { currentWeekOffset--; renderHome(); });
   document.getElementById('next-week-btn').addEventListener('click', () => { currentWeekOffset++; renderHome(); });
   document.getElementById('reset-week-btn').addEventListener('click', () => { currentWeekOffset = 0; renderHome(); });
-  document.getElementById('close-day-modal').addEventListener('click', () => {
-    document.getElementById('day-details-modal').classList.add('hidden');
-  });
+  setupSwipeToCloseModal('day-details-modal');
   document.getElementById('close-reminder-calendar-modal')?.addEventListener('click', () => {
     document.getElementById('reminder-calendar-modal').classList.add('hidden');
     activeHabitReminderId = null;
@@ -313,6 +311,18 @@ function setupEventListeners() {
   document.getElementById('add-project-btn').addEventListener('click', addProjectPrompt);
 
   document.getElementById('event-form').addEventListener('submit', handleEventSubmit);
+  document.getElementById('prev-quarter-btn')?.addEventListener('click', () => {
+    currentQuarterOffset--;
+    renderEvents();
+  });
+  document.getElementById('next-quarter-btn')?.addEventListener('click', () => {
+    currentQuarterOffset++;
+    renderEvents();
+  });
+  document.getElementById('reset-quarter-btn')?.addEventListener('click', () => {
+    currentQuarterOffset = 0;
+    renderEvents();
+  });
 
   document.getElementById('reminder-form').addEventListener('submit', handleReminderSubmit);
   document.querySelectorAll('.day-chip').forEach(chip => {
@@ -567,21 +577,26 @@ function renderAgendaSummary(tasks, events, reminders) {
     renderAgendaList('agenda-month', monthEntries, 'reminder');
     renderAgendaList('agenda-quarter', quarterEntries, 'reminder');
   } else {
+    const todayEvents = events.filter(ev => isEventOnDate(ev, today));
+    const weekEvents = events.filter(ev => isEventInWeek(ev, weekStart) && !isEventOnDate(ev, today));
+    const monthEvents = events.filter(ev => isEventInMonth(ev, today) && !isEventInWeek(ev, weekStart));
+    const quarterEvents = events.filter(ev => isEventInQuarter(ev, today) && !isEventInMonth(ev, today));
+
     const todayCombined = [
       ...tasks.filter(t => t.deadline === todayStr).map(t => ({ kind: 'task', item: t })),
-      ...events.filter(ev => isEventOnDate(ev, today)).map(ev => ({ kind: 'event', item: ev }))
+      ...todayEvents.map(ev => ({ kind: 'event', item: ev }))
     ];
     const weekCombined = [
       ...tasks.filter(t => isTaskInWeek(t, weekStart)).map(t => ({ kind: 'task', item: t })),
-      ...events.filter(ev => isEventInWeek(ev, today)).map(ev => ({ kind: 'event', item: ev }))
+      ...weekEvents.map(ev => ({ kind: 'event', item: ev }))
     ];
     const monthCombined = [
       ...tasks.filter(t => isTaskInMonth(t, today)).map(t => ({ kind: 'task', item: t })),
-      ...events.filter(ev => isEventInMonth(ev, today)).map(ev => ({ kind: 'event', item: ev }))
+      ...monthEvents.map(ev => ({ kind: 'event', item: ev }))
     ];
     const quarterCombined = [
       ...tasks.filter(t => isTaskInQuarter(t, today)).map(t => ({ kind: 'task', item: t })),
-      ...events.filter(ev => isEventInQuarter(ev, today)).map(ev => ({ kind: 'event', item: ev }))
+      ...quarterEvents.map(ev => ({ kind: 'event', item: ev }))
     ];
 
     renderAgendaList('agenda-today', todayCombined, 'tasksEvents');
@@ -746,18 +761,69 @@ function addProjectPrompt() {
 }
 
 // --- EVENTS TAB ---
+function getTargetQuarterDate(baseDate, quarterOffset = 0) {
+  const d = parseLocalDate(baseDate);
+  const currentQ = Math.floor(d.getMonth() / 3);
+  const targetMonthIndex = currentQ * 3 + (quarterOffset * 3);
+  return new Date(d.getFullYear(), targetMonthIndex, 1);
+}
+
+function formatQuarterMeta(targetQuarterDate, quarterOffset) {
+  const qNum = Math.floor(targetQuarterDate.getMonth() / 3) + 1;
+  const year = targetQuarterDate.getFullYear();
+  const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const startMonth = monthNames[qNum * 3 - 3];
+  const endMonth = monthNames[qNum * 3 - 1];
+  const suffix = quarterOffset === 0 ? ' (Current Quarter)' : '';
+  return {
+    subLabel: `Q${qNum} ${year} (${startMonth} - ${endMonth})${suffix}`,
+    emptyText: `No events scheduled in Q${qNum} ${year}.`
+  };
+}
+
+function isEventInTargetQuarter(ev, targetQuarterDate, includeLeadForCurrent = false) {
+  if (!ev.date) return false;
+  const eDate = parseLocalDate(ev.date);
+  const targetQ = Math.floor(targetQuarterDate.getMonth() / 3);
+  const matchesQ = eDate.getMonth() >= targetQ * 3 && eDate.getMonth() < targetQ * 3 + 3;
+  if (matchesQ) return true;
+  if (includeLeadForCurrent) {
+    const today = getTodayLocal();
+    const leadStart = new Date(today);
+    leadStart.setDate(leadStart.getDate() - 3);
+    return eDate >= leadStart && eDate <= today;
+  }
+  return false;
+}
+
 async function renderEvents() {
   const events = await getAll('events');
   const people = await getAll('people');
   window.cachedPeople = people;
 
   const now = getTodayLocal();
-  const currentQuarterEvents = events.filter(ev => isEventInQuarterWithLead(ev, now));
+  const targetQuarterDate = getTargetQuarterDate(now, currentQuarterOffset);
+  const meta = formatQuarterMeta(targetQuarterDate, currentQuarterOffset);
+
+  const subEl = document.getElementById('events-quarter-sub');
+  if (subEl) subEl.textContent = meta.subLabel;
+
+  const resetWrap = document.getElementById('events-quarter-reset-wrap');
+  if (resetWrap) resetWrap.classList.toggle('hidden', currentQuarterOffset === 0);
+
+  const filteredEvents = events.filter(ev =>
+    isEventInTargetQuarter(ev, targetQuarterDate, currentQuarterOffset === 0)
+  );
 
   const eventsList = document.getElementById('events-list');
   eventsList.innerHTML = '';
 
-  currentQuarterEvents.forEach(ev => {
+  if (!filteredEvents.length) {
+    eventsList.innerHTML = `<div class="text-muted" style="font-size:13px; padding:4px 0;">${escapeHtml(meta.emptyText)}</div>`;
+    return;
+  }
+
+  filteredEvents.forEach(ev => {
     const item = document.createElement('div');
     item.className = 'list-item';
     item.innerHTML = `
@@ -1220,10 +1286,29 @@ async function handlePersonPhotoInputChange(e) {
   }
 }
 
+function syncPersonTypeSelect(selectedVal = null) {
+  const sel = document.getElementById('person-type');
+  if (!sel) return;
+  const current = selectedVal || sel.value || 'General';
+  sel.innerHTML = customPersonTypes.map(t => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
+  if (customPersonTypes.includes(current)) {
+    sel.value = current;
+  } else {
+    sel.value = customPersonTypes[0] || 'General';
+  }
+}
+
 async function renderPeople() {
   const people = await getAll('people');
   const tasks = await getAll('tasks');
   const events = await getAll('events');
+
+  customPersonTypes = [...new Set([
+    'General',
+    ...people.map(p => p.type).filter(Boolean),
+    ...customPersonTypes
+  ])];
+  syncPersonTypeSelect();
 
   const q = peopleSearchQuery;
   const filteredPeople = q
@@ -1383,9 +1468,15 @@ async function handlePersonSubmit(e) {
     }
   });
 
+  const personType = document.getElementById('person-type')?.value || 'General';
+  if (!customPersonTypes.includes(personType)) {
+    customPersonTypes.push(personType);
+  }
+
   const person = {
     code,
     name: document.getElementById('person-name').value.trim(),
+    type: personType,
     photo: photoData,
     phones,
     emails,
@@ -1398,6 +1489,7 @@ async function handlePersonSubmit(e) {
   await saveItem('people', person);
   editingPersonPhoto = null;
   document.getElementById('person-form').reset();
+  syncPersonTypeSelect('General');
   document.getElementById('person-id').value = '';
   document.getElementById('person-serial-code').value = '';
   document.getElementById('person-photo-preview').innerHTML = '';
@@ -1466,6 +1558,7 @@ function showPersonDetails(p, allPeople, tasks, events) {
     <div style="text-align:center; margin-bottom:12px;">
       ${photoHtml}
       <h2>${escapeHtml(p.name)} (${escapeHtml(p.code)})</h2>
+      <p class="text-muted" style="font-size:12px;">Type: ${escapeHtml(p.type || 'General')}</p>
     </div>
     <h4>Phone Numbers</h4>
     ${phonesHtml}
@@ -1537,8 +1630,15 @@ function addLongPressHandler(element, callback) {
 
 function openActionModal(storeName, item) {
   selectedLongPressItem = { storeName, item };
-  const label = storeName === 'dayLogs' ? 'log entry' : storeName.slice(0, -1);
-  document.getElementById('action-modal-title').textContent = `Manage ${label}`;
+  const titleMap = {
+    people: 'Manage People',
+    tasks: 'Manage Task',
+    events: 'Manage Event',
+    reminders: 'Manage Reminder',
+    dayLogs: 'Manage Log Entry'
+  };
+  document.getElementById('action-modal-title').textContent =
+    titleMap[storeName] || `Manage ${storeName.slice(0, -1)}`;
   const dupBtn = document.getElementById('action-duplicate-btn');
   if (dupBtn) {
     dupBtn.classList.toggle('hidden', storeName !== 'reminders');
@@ -1631,11 +1731,16 @@ function editItem(storeName, item) {
       chip.classList.toggle('selected', activeDays.includes(dayVal));
     });
   } else if (storeName === 'people') {
-    document.getElementById('person-form-card')?.classList.remove('hidden');
+    const formCard = document.getElementById('person-form-card');
+    formCard?.classList.remove('hidden');
     editingPersonPhoto = item.photo || null;
     document.getElementById('person-id').value = item.id;
     document.getElementById('person-serial-code').value = item.code;
     document.getElementById('person-name').value = item.name;
+    if (item.type && !customPersonTypes.includes(item.type)) {
+      customPersonTypes.push(item.type);
+    }
+    syncPersonTypeSelect(item.type || 'General');
     document.getElementById('person-notes').value = item.notes || '';
     const preview = document.getElementById('person-photo-preview');
     preview.innerHTML = item.photo
@@ -1653,6 +1758,16 @@ function editItem(storeName, item) {
     const rContainer = document.getElementById('relationships-container');
     rContainer.innerHTML = '';
     if (item.relationships) item.relationships.forEach(r => addRelationshipField(r.targetId, r.relName));
+
+    requestAnimationFrame(() => {
+      const card = document.getElementById('person-form-card');
+      if (card) {
+        const headerOffset = 84;
+        const targetY = card.getBoundingClientRect().top + window.scrollY - headerOffset;
+        window.scrollTo({ top: Math.max(0, targetY), behavior: 'smooth' });
+        card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
   }
 }
 
@@ -1693,6 +1808,7 @@ async function buildFullBackupPayload() {
     exportedAt: new Date().toISOString(),
     customProjects,
     customAspects,
+    customPersonTypes,
     tasks: await getAll('tasks'),
     events: await getAll('events'),
     reminders: await getAll('reminders'),
@@ -1708,6 +1824,9 @@ async function applyBackupPayload(data) {
   }
   if (Array.isArray(data.customAspects) && data.customAspects.length) {
     customAspects = [...new Set(['Daily', ...data.customAspects])];
+  }
+  if (Array.isArray(data.customPersonTypes) && data.customPersonTypes.length) {
+    customPersonTypes = [...new Set(['General', ...data.customPersonTypes])];
   }
   if (Array.isArray(data.tasks)) {
     for (const item of data.tasks) await saveItem('tasks', item);
@@ -1866,23 +1985,29 @@ async function handleFallbackBackupFileSelected(e) {
   }
 }
 
-function downloadSample(type) {
-  let sampleData = [];
-  if (type === 'tasks') {
-    sampleData = [{ title: 'Sample Task', project: 'Default Tasks', deadlineType: 'date', deadline: '2026-12-31', completed: false }];
-  } else if (type === 'events') {
-    sampleData = [{ persons: ['John Doe'], type: 'Birthday', date: '2026-05-15' }];
-  } else if (type === 'reminders') {
-    sampleData = [{ title: 'Sample Reminder', startDate: '2026-01-01', aspect: 'Daily', weeksInterval: 1, days: [1, 3, 5] }];
-  } else if (type === 'people') {
-    sampleData = [{ code: 'P00001', name: 'John Doe', phones: ['1234567890'], emails: ['john@example.com'], notes: 'Sample note' }];
+async function shareBackupFile() {
+  const payload = await buildFullBackupPayload();
+  const jsonText = JSON.stringify(payload, null, 2);
+  const file = new File([jsonText], BACKUP_FILENAME, { type: 'application/json' });
+
+  if (navigator.share && (!navigator.canShare || navigator.canShare({ files: [file] }))) {
+    try {
+      await navigator.share({
+        title: 'Rolodex Backup',
+        text: `Rolodex backup (${BACKUP_FILENAME})`,
+        files: [file]
+      });
+      return;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
   }
 
-  const blob = new Blob([JSON.stringify(sampleData, null, 2)], { type: 'application/json' });
+  const blob = new Blob([jsonText], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `sample_${type}.json`;
+  a.download = BACKUP_FILENAME;
   a.click();
   URL.revokeObjectURL(url);
 }
@@ -2074,7 +2199,12 @@ async function showDayDetails(dayName, dateStr, allOrDayTasks, events, reminders
   const monthTasks = allTasks.filter(t => isTaskInMonth(t, dateObj));
   const quarterTasks = allTasks.filter(t => isTaskInQuarter(t, dateObj));
 
-  document.getElementById('day-modal-title').textContent = `${regKey} | ${dayName} | ${secKey}`;
+  const leftEl = document.getElementById('day-modal-date-left');
+  const centerEl = document.getElementById('day-modal-day-center');
+  const rightEl = document.getElementById('day-modal-sec-right');
+  if (leftEl) leftEl.textContent = regKey;
+  if (centerEl) centerEl.textContent = dayName;
+  if (rightEl) rightEl.textContent = secKey;
   const body = document.getElementById('day-modal-body');
 
   const dayLog = await getDayLog(dateStr);
@@ -2334,4 +2464,76 @@ async function renderJournal() {
     });
     timelineEl.appendChild(itemEl);
   });
+}
+
+function setupSwipeToCloseModal(modalId) {
+  const modal = document.getElementById(modalId);
+  if (!modal) return;
+  const content = modal.querySelector('.modal-content');
+  if (!content) return;
+
+  let startX = 0;
+  let startY = 0;
+  let currentX = 0;
+  let currentY = 0;
+  let isTracking = false;
+
+  const resetTransform = () => {
+    content.classList.remove('dragging');
+    content.style.transform = '';
+    content.style.opacity = '';
+  };
+
+  modal.addEventListener('touchstart', (e) => {
+    if (modal.classList.contains('hidden')) return;
+    if (!e.touches || e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    startX = touch.clientX;
+    startY = touch.clientY;
+    currentX = 0;
+    currentY = 0;
+    isTracking = true;
+    content.classList.add('dragging');
+  }, { passive: true });
+
+  modal.addEventListener('touchmove', (e) => {
+    if (!isTracking || !e.touches || e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    const dx = touch.clientX - startX;
+    const dy = touch.clientY - startY;
+
+    // Allow dismissing via downward swipe or strong horizontal swipe
+    const atTopOrSwipeDown = dy > 0 && content.scrollTop <= 2;
+    const isHorizontalSwipe = Math.abs(dx) > Math.abs(dy) * 1.4 && Math.abs(dx) > 16;
+
+    if (atTopOrSwipeDown || isHorizontalSwipe) {
+      currentX = isHorizontalSwipe ? dx : 0;
+      currentY = dy > 0 ? dy : 0;
+      content.style.transform = `translate3d(${currentX}px, ${currentY}px, 0)`;
+      const dist = Math.hypot(currentX, currentY);
+      content.style.opacity = String(Math.max(0.45, 1 - dist / 420));
+    }
+  }, { passive: true });
+
+  const finishGesture = () => {
+    if (!isTracking) return;
+    isTracking = false;
+    content.classList.remove('dragging');
+    const shouldDismiss = currentY > 110 || Math.abs(currentX) > 110;
+    if (shouldDismiss) {
+      content.style.transform = currentY > 110
+        ? 'translate3d(0, 100%, 0)'
+        : `translate3d(${currentX > 0 ? '100%' : '-100%'}, 0, 0)`;
+      content.style.opacity = '0';
+      setTimeout(() => {
+        modal.classList.add('hidden');
+        resetTransform();
+      }, 180);
+    } else {
+      resetTransform();
+    }
+  };
+
+  modal.addEventListener('touchend', finishGesture);
+  modal.addEventListener('touchcancel', resetTransform);
 }

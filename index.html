@@ -88,9 +88,13 @@
 
         <!-- Day Details Modal -->
         <div id="day-details-modal" class="modal hidden">
-          <div class="modal-content">
-            <span class="close-modal" id="close-day-modal">&times;</span>
-            <h2 id="day-modal-title">Items for Day</h2>
+          <div class="modal-content swipeable-modal-content">
+            <div class="swipe-pill-indicator" aria-hidden="true"></div>
+            <div id="day-modal-header" class="day-modal-header">
+              <span id="day-modal-date-left" class="day-header-left"></span>
+              <span id="day-modal-day-center" class="day-header-center"></span>
+              <span id="day-modal-sec-right" class="day-header-right"></span>
+            </div>
             <div id="day-modal-body"></div>
           </div>
         </div>
@@ -190,8 +194,18 @@
         </div>
 
         <div class="card list-card">
-          <h2>Events Scheduled (Current Quarter)</h2>
+          <div class="quarter-nav-bar">
+            <button type="button" id="prev-quarter-btn" class="nav-arrow" aria-label="Previous quarter">&lsaquo;</button>
+            <div class="quarter-center-meta">
+              <h2 id="events-quarter-heading" style="margin-bottom:0;">Events Scheduled</h2>
+              <span id="events-quarter-sub" class="quarter-sec-sub">Current Quarter</span>
+            </div>
+            <button type="button" id="next-quarter-btn" class="nav-arrow" aria-label="Next quarter">&rsaquo;</button>
+          </div>
           <div id="events-list" class="item-list"></div>
+          <div id="events-quarter-reset-wrap" class="action-bar-bottom hidden">
+            <button type="button" id="reset-quarter-btn" class="btn btn-secondary btn-sm">Reset to Current Quarter</button>
+          </div>
         </div>
       </section>
 
@@ -314,6 +328,10 @@
             <div class="form-group">
               <label for="person-name">Full Name</label>
               <input type="text" id="person-name" required placeholder="Contact name...">
+            </div>
+            <div class="form-group">
+              <label for="person-type">Type</label>
+              <select id="person-type"></select>
             </div>
             <div class="form-group">
               <label for="person-photo-input">Photo</label>
@@ -449,20 +467,10 @@
           <div class="backup-btn-stack">
             <button type="button" id="select-backup-folder-btn" class="btn btn-secondary">Select Backup Folder</button>
             <button type="button" id="push-backup-btn" class="btn btn-mint">Push Backup</button>
+            <button type="button" id="share-backup-btn" class="btn btn-secondary">Share Backup</button>
             <button type="button" id="update-from-backup-btn" class="btn btn-secondary">Update Data from Backup</button>
           </div>
           <input type="file" id="fallback-backup-file-input" accept=".json" class="hidden">
-        </div>
-        <hr>
-
-        <div class="settings-section">
-          <h3>Download Sample Templates</h3>
-          <div class="sample-btn-grid">
-            <button type="button" class="btn-sm sample-btn" data-type="tasks">Tasks Sample</button>
-            <button type="button" class="btn-sm sample-btn" data-type="events">Events Sample</button>
-            <button type="button" class="btn-sm sample-btn" data-type="reminders">Reminders Sample</button>
-            <button type="button" class="btn-sm sample-btn" data-type="people">People Sample</button>
-          </div>
         </div>
       </div>
     </div>
