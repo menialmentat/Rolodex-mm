@@ -3,8 +3,8 @@
   "short_name": "Rolodex",
   "start_url": "./index.html",
   "display": "standalone",
-  "background_color": "#ffffff",
-  "theme_color": "#2563eb",
+  "background_color": "#f6f8f7",
+  "theme_color": "#161b1d",
   "icons": [
     {
       "src": "icon-192.png",

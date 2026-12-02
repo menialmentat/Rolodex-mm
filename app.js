@@ -184,7 +184,12 @@ function deleteItem(storeName, id) {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
-  journalSelectedDateStr = toIsoDateStr(getTodayLocal());
+  const todayLocal = getTodayLocal();
+  journalSelectedDateStr = toIsoDateStr(todayLocal);
+  const badgeEl = document.getElementById('header-today-badge');
+  if (badgeEl) {
+    badgeEl.textContent = getSecondaryCalendarKey(todayLocal);
+  }
   await initDB();
   registerServiceWorker();
   setupTabNavigation();
@@ -224,9 +229,63 @@ function setupEventListeners() {
   if (summaryToggle) {
     summaryToggle.addEventListener('change', (e) => {
       showReminderSummary = e.target.checked;
+      const sub = document.getElementById('agenda-mode-subtitle');
+      if (sub) {
+        sub.textContent = showReminderSummary ? 'Reminders & Routines' : 'Tasks & Events';
+      }
       renderHome();
     });
   }
+
+  document.getElementById('toggle-person-form-btn')?.addEventListener('click', () => {
+    const card = document.getElementById('person-form-card');
+    if (card) {
+      card.classList.remove('hidden');
+      card.scrollIntoView({ behavior: 'smooth' });
+    }
+  });
+
+  document.getElementById('cancel-person-form-btn')?.addEventListener('click', () => {
+    const card = document.getElementById('person-form-card');
+    if (card) card.classList.add('hidden');
+  });
+
+  document.getElementById('journal-quick-add-btn')?.addEventListener('click', () => {
+    const qf = document.getElementById('journal-quick-form');
+    if (qf) {
+      qf.classList.remove('hidden');
+      document.getElementById('journal-quick-text')?.focus();
+    }
+  });
+
+  document.getElementById('journal-quick-cancel-btn')?.addEventListener('click', () => {
+    const qf = document.getElementById('journal-quick-form');
+    if (qf) qf.classList.add('hidden');
+  });
+
+  document.getElementById('journal-quick-save-btn')?.addEventListener('click', async () => {
+    const labelEl = document.getElementById('journal-quick-label');
+    const textEl = document.getElementById('journal-quick-text');
+    const text = textEl ? textEl.value.trim() : '';
+    if (!text) return;
+    const label = (labelEl && labelEl.value.trim()) ? labelEl.value.trim() : 'General';
+    const dateStr = journalSelectedDateStr || toIsoDateStr(getTodayLocal());
+    const existing = await getDayLog(dateStr);
+    const entries = normalizeDayLogEntries(existing);
+    entries.push({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      text,
+      label,
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    });
+    const secDateKey = getSecondaryCalendarKey(parseLocalDate(dateStr));
+    await putDayLogRecord({ date: dateStr, secDateKey, entries });
+    if (labelEl) labelEl.value = '';
+    if (textEl) textEl.value = '';
+    document.getElementById('journal-quick-form')?.classList.add('hidden');
+    renderJournal();
+  });
 
   document.getElementById('prev-week-btn').addEventListener('click', () => { currentWeekOffset--; renderHome(); });
   document.getElementById('next-week-btn').addEventListener('click', () => { currentWeekOffset++; renderHome(); });
@@ -369,11 +428,16 @@ async function renderHome() {
   weekDaysContainer.innerHTML = '';
 
   const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const shortDayNames = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
   const weekEnd = new Date(startOfWeek);
   weekEnd.setDate(weekEnd.getDate() + 6);
 
   document.getElementById('week-range-label').textContent =
     `${startOfWeek.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} - ${weekEnd.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
+  const secRangeEl = document.getElementById('week-sec-range-label');
+  if (secRangeEl) {
+    secRangeEl.textContent = getSecondaryCalendarKey(startOfWeek);
+  }
 
   for (let i = 0; i < 7; i++) {
     const dayDate = new Date(startOfWeek);
@@ -385,38 +449,23 @@ async function renderHome() {
     const dayEvents = events.filter(ev => isEventOnDate(ev, dayDate));
     const dayReminders = reminders.filter(r => isReminderOnDate(r, dayDate));
 
-    const regKey = getRegularCalendarKey(dayDate);
-    const secKey = getSecondaryCalendarKey(dayDate);
+    const itemCount = showReminderSummary
+      ? dayReminders.length
+      : (dayTasks.length + dayEvents.length);
 
-    let summaryText = `Tasks: ${dayTasks.length} | Events: ${dayEvents.length}`;
-    if (showReminderSummary) {
-      const weekPeriodOccs = [];
-      reminders.forEach(r => {
-        if (r.routine) {
-          if (isReminderOnDate(r, dayDate)) {
-            getReminderOccurrencesOnDate(r, dayDate).forEach(occ => weekPeriodOccs.push({ r, occ }));
-          }
-        } else {
-          getReminderOccurrencesInWeek(r, startOfWeek).forEach(occ => weekPeriodOccs.push({ r, occ }));
-        }
-      });
-      summaryText = weekPeriodOccs.length
-        ? `Reminders (${weekPeriodOccs.length}): ${weekPeriodOccs.map(({ r, occ }) => `${r.title} [${occ.date}${occ.completed ? ' ✓' : ''}]`).join(', ')}`
-        : 'Reminders: None';
-    }
+    const dotsHtml = itemCount > 0
+      ? Array.from({ length: Math.min(itemCount, 3) }).map(() => `<span class="day-mini-dot"></span>`).join('')
+      : '';
 
-    const row = document.createElement('div');
-    row.className = `day-row-container ${isToday ? 'today-highlight' : ''}`;
-    row.innerHTML = `
-      <div class="day-row-top">
-        <span class="day-reg-cal">${regKey}</span>
-        <span class="day-center-label">${dayNames[i]}</span>
-        <span class="day-sec-cal">${secKey}</span>
-      </div>
-      <div class="day-summary-bottom">${summaryText}</div>
+    const card = document.createElement('div');
+    card.className = `day-pill-card ${isToday ? 'today-highlight' : ''}`;
+    card.innerHTML = `
+      <span class="day-pill-dow">${shortDayNames[i]}</span>
+      <span class="day-pill-num">${dayDate.getDate()}</span>
+      <div class="day-pill-dots">${dotsHtml}</div>
     `;
-    row.addEventListener('click', () => showDayDetails(dayNames[i], dateStr, tasks, dayEvents, showReminderSummary ? dayReminders : [], dayDate));
-    weekDaysContainer.appendChild(row);
+    card.addEventListener('click', () => showDayDetails(dayNames[i], dateStr, tasks, dayEvents, showReminderSummary ? dayReminders : [], dayDate));
+    weekDaysContainer.appendChild(card);
   }
 }
 
@@ -546,7 +595,7 @@ function renderAgendaList(containerId, items, mode = 'tasksEvents') {
   const container = document.getElementById(containerId);
   if (items.length === 0) {
     const emptyText = mode === 'reminder' ? 'No reminders' : 'No tasks or events';
-    container.innerHTML = `<div class="agenda-item text-muted">${emptyText}</div>`;
+    container.innerHTML = `<div class="agenda-item empty-state">${emptyText}</div>`;
     return;
   }
   if (mode === 'reminder') {
@@ -580,11 +629,12 @@ function renderAgendaList(containerId, items, mode = 'tasksEvents') {
   } else {
     container.innerHTML = items.map(entry => {
       if (entry.kind === 'task') {
-        return `<div class="agenda-item">• <strong>Task</strong>: ${escapeHtml(entry.item.title)} (${escapeHtml(entry.item.deadline || '')})</div>`;
+        const dotClass = entry.item.completed ? 'mint' : 'hollow';
+        return `<div class="agenda-item"><span class="status-dot ${dotClass}"></span><span><strong>Task:</strong> ${escapeHtml(entry.item.title)} <span class="text-muted">(${escapeHtml(entry.item.deadline || '')})</span></span></div>`;
       }
       const ev = entry.item;
       const peopleText = ev.persons && ev.persons.length ? ev.persons.join(', ') : 'Event';
-      return `<div class="agenda-item">• <strong>${escapeHtml(ev.type)}</strong>: ${escapeHtml(peopleText)} (${escapeHtml(ev.date || '')})</div>`;
+      return `<div class="agenda-item"><span class="status-dot mint"></span><span><strong>${escapeHtml(ev.type)}:</strong> ${escapeHtml(peopleText)} <span class="text-muted">(${escapeHtml(ev.date || '')})</span></span></div>`;
     }).join('');
   }
 }
@@ -1199,7 +1249,7 @@ async function renderPeople() {
 
   filteredPeople.forEach(p => {
     const item = document.createElement('div');
-    item.className = 'list-item';
+    item.className = 'person-row-card';
 
     const header = document.createElement('div');
     header.className = 'person-card-header';
@@ -1218,7 +1268,8 @@ async function renderPeople() {
     } else {
       const avatar = document.createElement('div');
       avatar.className = 'photo-avatar';
-      avatar.textContent = '👤';
+      const initials = (p.name || 'P').split(' ').map(s => s[0]).join('').slice(0, 2).toUpperCase();
+      avatar.textContent = initials || '👤';
       header.appendChild(avatar);
     }
 
@@ -1233,7 +1284,42 @@ async function renderPeople() {
     infoCol.appendChild(codeDiv);
     header.appendChild(infoCol);
 
+    const rightCol = document.createElement('div');
+    rightCol.className = 'person-right-actions';
+
+    const primaryRel = (Array.isArray(p.relationships) && p.relationships.length && p.relationships[0].relName)
+      ? p.relationships[0].relName
+      : 'Contact';
+    const relBadge = document.createElement('span');
+    relBadge.className = 'person-rel-badge';
+    relBadge.textContent = primaryRel;
+    rightCol.appendChild(relBadge);
+
+    const iconsRow = document.createElement('div');
+    iconsRow.className = 'quick-contact-icons';
+
+    const firstPhone = Array.isArray(p.phones) && p.phones.length ? String(p.phones[0]).replace(/[^+\d]/g, '') : '';
+    const telLink = document.createElement('a');
+    telLink.className = `quick-icon-pill ${firstPhone ? '' : 'disabled'}`;
+    telLink.href = firstPhone ? `tel:${encodeURIComponent(firstPhone)}` : '#';
+    telLink.title = firstPhone ? `Call ${p.phones[0]}` : 'No phone';
+    telLink.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>';
+    telLink.addEventListener('click', (ev) => ev.stopPropagation());
+
+    const firstEmail = Array.isArray(p.emails) && p.emails.length ? String(p.emails[0]).trim() : '';
+    const mailLink = document.createElement('a');
+    mailLink.className = `quick-icon-pill ${firstEmail ? '' : 'disabled'}`;
+    mailLink.href = firstEmail ? `mailto:${encodeURIComponent(firstEmail)}` : '#';
+    mailLink.title = firstEmail ? `Email ${firstEmail}` : 'No email';
+    mailLink.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>';
+    mailLink.addEventListener('click', (ev) => ev.stopPropagation());
+
+    iconsRow.appendChild(telLink);
+    iconsRow.appendChild(mailLink);
+    rightCol.appendChild(iconsRow);
+
     item.appendChild(header);
+    item.appendChild(rightCol);
     item.addEventListener('click', () => showPersonDetails(p, people, tasks, events));
     addLongPressHandler(item, () => openActionModal('people', p));
     peopleList.appendChild(item);
@@ -1318,6 +1404,7 @@ async function handlePersonSubmit(e) {
   document.getElementById('phones-container').innerHTML = '';
   document.getElementById('emails-container').innerHTML = '';
   document.getElementById('relationships-container').innerHTML = '';
+  document.getElementById('person-form-card')?.classList.add('hidden');
   renderPeople();
 }
 
@@ -1544,6 +1631,7 @@ function editItem(storeName, item) {
       chip.classList.toggle('selected', activeDays.includes(dayVal));
     });
   } else if (storeName === 'people') {
+    document.getElementById('person-form-card')?.classList.remove('hidden');
     editingPersonPhoto = item.photo || null;
     document.getElementById('person-id').value = item.id;
     document.getElementById('person-serial-code').value = item.code;
@@ -2229,12 +2317,9 @@ async function renderJournal() {
     const itemEl = document.createElement('div');
     itemEl.className = 'journal-timeline-item';
     itemEl.innerHTML = `
-      <div class="journal-timeline-node"></div>
-      <div class="journal-timeline-time">${escapeHtml(formatEntryTime(en.createdAt))}</div>
+      <div class="journal-timeline-node">${escapeHtml(en.label || 'General')}</div>
       <div class="journal-entry-card">
-        <div class="journal-entry-top">
-          <span class="journal-label-badge">${escapeHtml(en.label || 'General')}</span>
-        </div>
+        <div class="journal-timeline-time">${escapeHtml(formatEntryTime(en.createdAt))}</div>
         <div class="journal-entry-text">${escapeHtml(en.text)}</div>
       </div>
     `;

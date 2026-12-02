@@ -5,36 +5,42 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>Rolodex Mobile PWA</title>
   <link rel="manifest" href="manifest.json">
-  <meta name="theme-color" content="#2563eb">
+  <meta name="theme-color" content="#161b1d">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <div id="app">
-    <!-- Header with Settings -->
+    <!-- Dark Curved Header -->
     <header class="app-header">
-      <button id="settings-btn" class="icon-btn" title="Settings">⚙️</button>
-      <h1 class="app-title">Rolodex App</h1>
-      <div class="header-spacer"></div>
+      <div class="header-top-row">
+        <div class="brand-lockup">
+          <span class="brand-dot"></span>
+          <h1 class="app-title">Rolodex</h1>
+        </div>
+        <button id="settings-btn" class="icon-btn" title="Settings" aria-label="Settings">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </div>
+      <div class="header-subtitle-row">
+        <span id="header-context-label">Personal Workspace &amp; Timeline</span>
+        <span id="header-today-badge" class="header-date-pill"></span>
+      </div>
     </header>
 
-    <!-- Navigation Tabs -->
-    <nav class="nav-tabs">
-      <button class="tab-btn active" data-tab="home">Home</button>
-      <button class="tab-btn" data-tab="tasks">Tasks</button>
-      <button class="tab-btn" data-tab="events">Events</button>
-      <button class="tab-btn" data-tab="reminders">Reminders</button>
-      <button class="tab-btn" data-tab="people">People</button>
-      <button class="tab-btn" data-tab="journal">Journal</button>
-    </nav>
-
-    <!-- Main Content -->
+    <!-- Main Content Sheet -->
     <main class="content-container">
 
       <!-- HOME TAB -->
       <section id="tab-home" class="tab-content active">
         <div class="card agenda-card">
           <div class="agenda-header-row">
-            <h2>Agenda Summary</h2>
+            <div>
+              <h2>Agenda Summary</h2>
+              <span id="agenda-mode-subtitle" class="subtitle-caption">Tasks &amp; Events</span>
+            </div>
             <input
               type="checkbox"
               id="home-summary-toggle"
@@ -63,19 +69,21 @@
           </div>
         </div>
 
-        <div class="week-nav-bar">
-          <button id="prev-week-btn" class="nav-arrow">&lt; Previous</button>
-          <span id="week-range-label" class="week-label">Current Week</span>
-          <button id="next-week-btn" class="nav-arrow">Next &gt;</button>
-        </div>
-
         <div class="card week-view-card">
-          <h2>Week View</h2>
-          <div id="week-days-container" class="week-days-list"></div>
-        </div>
+          <div class="week-nav-bar">
+            <button id="prev-week-btn" class="nav-arrow" aria-label="Previous week">&lsaquo;</button>
+            <div class="week-center-meta">
+              <span id="week-range-label" class="week-label">Current Week</span>
+              <span id="week-sec-range-label" class="week-sec-sub">WW-QQ-MM-YY</span>
+            </div>
+            <button id="next-week-btn" class="nav-arrow" aria-label="Next week">&rsaquo;</button>
+          </div>
 
-        <div class="action-bar-bottom">
-          <button id="reset-week-btn" class="btn btn-secondary">Reset to Current Week</button>
+          <div id="week-days-container" class="week-days-list"></div>
+
+          <div class="action-bar-bottom">
+            <button id="reset-week-btn" class="btn btn-secondary btn-sm">Reset to Current Week</button>
+          </div>
         </div>
 
         <!-- Day Details Modal -->
@@ -90,48 +98,53 @@
 
       <!-- TASKS TAB -->
       <section id="tab-tasks" class="tab-content">
-        <div class="card form-card">
-          <h2>New Task</h2>
+        <div class="card form-card collapsible-form-card">
+          <div class="card-title-row">
+            <h2>New Task</h2>
+            <span class="badge-mint">Action</span>
+          </div>
           <form id="task-form">
             <input type="hidden" id="task-id">
             <div class="form-group">
-              <label for="task-title">Task Name:</label>
-              <input type="text" id="task-title" required placeholder="Task title...">
+              <label for="task-title">Task Name</label>
+              <input type="text" id="task-title" required placeholder="e.g., Call Partner...">
             </div>
             <div class="form-group">
-              <label for="task-assigned-search">Assigned Person:</label>
+              <label for="task-assigned-search">Assigned Person</label>
               <div class="searchable-select-container">
-                <input type="text" id="task-assigned-search" placeholder="Type to search person..." autocomplete="off">
+                <input type="text" id="task-assigned-search" placeholder="Search person by name or code..." autocomplete="off">
                 <input type="hidden" id="task-assigned">
                 <div id="task-assigned-results" class="search-results-dropdown hidden"></div>
               </div>
             </div>
-            <div class="form-group">
-              <label for="task-project">Project Name:</label>
-              <select id="task-project"></select>
+            <div class="form-row-2col">
+              <div class="form-group">
+                <label for="task-project">Project</label>
+                <select id="task-project"></select>
+              </div>
+              <div class="form-group">
+                <label for="task-deadline-type">Deadline Type</label>
+                <select id="task-deadline-type">
+                  <option value="date">Date</option>
+                  <option value="week">Week</option>
+                  <option value="month">Month</option>
+                  <option value="quarter">Quarter</option>
+                </select>
+              </div>
             </div>
             <div class="form-group">
-              <label for="task-deadline-type">Deadline Type:</label>
-              <select id="task-deadline-type">
-                <option value="date">Date</option>
-                <option value="week">Week</option>
-                <option value="month">Month</option>
-                <option value="quarter">Quarter</option>
-              </select>
-            </div>
-            <div class="form-group">
-              <label for="task-deadline-val">Deadline:</label>
+              <label for="task-deadline-val">Deadline</label>
               <div id="task-deadline-input-container">
                 <input type="date" id="task-deadline-val" required>
               </div>
             </div>
-            <button type="submit" class="btn btn-primary" id="save-task-btn">Save Task</button>
+            <button type="submit" class="btn btn-mint" id="save-task-btn">+ Save Task</button>
           </form>
         </div>
 
         <div class="sub-nav-bar">
           <div class="scrollable-chips" id="project-chips"></div>
-          <button id="add-project-btn" class="btn-sm">+ Project</button>
+          <button id="add-project-btn" class="btn-pill-dark">+ Project</button>
         </div>
 
         <div class="card list-card">
@@ -143,31 +156,36 @@
       <!-- EVENTS TAB -->
       <section id="tab-events" class="tab-content">
         <div class="card form-card">
-          <h2>New Event</h2>
+          <div class="card-title-row">
+            <h2>New Event</h2>
+            <span class="badge-mint">Annual</span>
+          </div>
           <form id="event-form">
             <input type="hidden" id="event-id">
             <div class="form-group">
-              <label for="event-person-search">Person(s) Involved:</label>
+              <label for="event-person-search">Person(s) Involved</label>
               <div class="searchable-multi-select">
                 <input type="text" id="event-person-search" placeholder="Type to search and select person..." autocomplete="off">
                 <div id="event-selected-tags" class="selected-tags-container"></div>
                 <div id="event-person-results" class="search-results-dropdown hidden"></div>
               </div>
             </div>
-            <div class="form-group">
-              <label for="event-type">Event Type:</label>
-              <select id="event-type" required>
-                <option value="Birthday">Birthday</option>
-                <option value="Anniversary">Anniversary</option>
-                <option value="Death Anniversary">Death Anniversary</option>
-                <option value="Other">Other</option>
-              </select>
+            <div class="form-row-2col">
+              <div class="form-group">
+                <label for="event-type">Event Type</label>
+                <select id="event-type" required>
+                  <option value="Birthday">Birthday</option>
+                  <option value="Anniversary">Anniversary</option>
+                  <option value="Death Anniversary">Death Anniversary</option>
+                  <option value="Other">Other</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="event-date">Date</label>
+                <input type="date" id="event-date" required>
+              </div>
             </div>
-            <div class="form-group">
-              <label for="event-date">Date (Day & Month):</label>
-              <input type="date" id="event-date" required>
-            </div>
-            <button type="submit" class="btn btn-primary" id="save-event-btn">Save Event</button>
+            <button type="submit" class="btn btn-mint" id="save-event-btn">+ Save Event</button>
           </form>
         </div>
 
@@ -180,36 +198,43 @@
       <!-- REMINDERS TAB -->
       <section id="tab-reminders" class="tab-content">
         <div class="card form-card">
-          <h2>New Reminder</h2>
+          <div class="card-title-row">
+            <h2>New Reminder</h2>
+            <span class="badge-mint">Habit</span>
+          </div>
           <form id="reminder-form">
             <input type="hidden" id="reminder-id">
             <div class="form-group">
-              <label for="reminder-title">Reminder:</label>
-              <input type="text" id="reminder-title" required placeholder="Reminder text...">
+              <label for="reminder-title">Reminder</label>
+              <input type="text" id="reminder-title" required placeholder="e.g., Morning Meditation...">
+            </div>
+            <div class="form-row-2col">
+              <div class="form-group">
+                <label for="reminder-start-date">Start Date</label>
+                <input type="date" id="reminder-start-date" required>
+              </div>
+              <div class="form-group">
+                <label for="reminder-end-date">End Date</label>
+                <input type="date" id="reminder-end-date" value="2051-10-15" required>
+              </div>
+            </div>
+            <div class="form-row-2col" style="align-items:center;">
+              <div class="form-group">
+                <label for="reminder-aspect">Aspect / List</label>
+                <select id="reminder-aspect"></select>
+              </div>
+              <div class="form-group" style="padding-top:18px;">
+                <label for="reminder-routine" class="checkbox-inline">
+                  <input type="checkbox" id="reminder-routine">
+                  <span>Routine</span>
+                </label>
+              </div>
             </div>
             <div class="form-group">
-              <label for="reminder-start-date">Start Date:</label>
-              <input type="date" id="reminder-start-date" required>
-            </div>
-            <div class="form-group">
-              <label for="reminder-end-date">End Date:</label>
-              <input type="date" id="reminder-end-date" value="2051-10-15" required>
-            </div>
-            <div class="form-group">
-              <label for="reminder-routine" class="checkbox-inline">
-                <input type="checkbox" id="reminder-routine">
-                <span>Routine</span>
-              </label>
-            </div>
-            <div class="form-group">
-              <label for="reminder-aspect">Aspect / List Name:</label>
-              <select id="reminder-aspect"></select>
-            </div>
-            <div class="form-group">
-              <label>Repetition:</label>
+              <label>Repetition</label>
               <div class="repeat-config">
                 <span>Every</span>
-                <input type="number" id="reminder-weeks-interval" min="1" value="1" style="width: 60px;">
+                <input type="number" id="reminder-weeks-interval" min="1" value="1" style="width: 64px;">
                 <span>week(s) on:</span>
               </div>
               <div class="day-toggle-bar">
@@ -222,13 +247,13 @@
                 <button type="button" class="day-chip" data-day="6">S</button>
               </div>
             </div>
-            <button type="submit" class="btn btn-primary" id="save-reminder-btn">Save Reminder</button>
+            <button type="submit" class="btn btn-mint" id="save-reminder-btn">+ Save Reminder</button>
           </form>
         </div>
 
         <div class="sub-nav-bar">
           <div class="scrollable-chips" id="aspect-chips"></div>
-          <button id="add-aspect-btn" class="btn-sm">+ Aspect</button>
+          <button id="add-aspect-btn" class="btn-pill-dark">+ Aspect</button>
         </div>
 
         <!-- Reminder Habit Calendar Modal -->
@@ -237,9 +262,9 @@
             <span class="close-modal" id="close-reminder-calendar-modal">&times;</span>
             <h2 id="reminder-cal-title">Reminder Calendar</h2>
             <div class="habit-cal-nav">
-              <button type="button" id="habit-prev-month-btn" class="btn-sm">&lt; Prev</button>
+              <button type="button" id="habit-prev-month-btn" class="btn-sm">&lsaquo; Prev</button>
               <span id="habit-month-label" class="habit-cal-month-label"></span>
-              <button type="button" id="habit-next-month-btn" class="btn-sm">Next &gt;</button>
+              <button type="button" id="habit-next-month-btn" class="btn-sm">Next &rsaquo;</button>
             </div>
             <div id="habit-calendar-grid" class="habit-cal-grid"></div>
             <div class="habit-stats-row">
@@ -254,6 +279,7 @@
             </div>
           </div>
         </div>
+
         <div class="card list-card">
           <h2>Reminders List</h2>
           <div id="reminders-list" class="item-list"></div>
@@ -262,49 +288,59 @@
 
       <!-- PEOPLE TAB -->
       <section id="tab-people" class="tab-content">
-        <div class="card form-card">
-          <h2>Add / Edit Person</h2>
+        <div class="dark-search-banner">
+          <div class="dark-search-input-wrap">
+            <svg class="search-icon-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="text" id="people-search-input" placeholder="Search people by name, code..." autocomplete="off">
+          </div>
+        </div>
+
+        <div class="card list-card">
+          <div class="card-title-row">
+            <h2>People Directory</h2>
+            <button type="button" id="toggle-person-form-btn" class="btn-pill-mint">+ Add Person</button>
+          </div>
+          <div id="people-list" class="item-list"></div>
+        </div>
+
+        <div id="person-form-card" class="card form-card hidden">
+          <div class="card-title-row">
+            <h2 id="person-form-heading">Add / Edit Person</h2>
+            <button type="button" id="cancel-person-form-btn" class="btn-sm">Close</button>
+          </div>
           <form id="person-form">
             <input type="hidden" id="person-id">
             <input type="hidden" id="person-serial-code">
             <div class="form-group">
-              <label for="person-name">Full Name:</label>
+              <label for="person-name">Full Name</label>
               <input type="text" id="person-name" required placeholder="Contact name...">
             </div>
             <div class="form-group">
-              <label for="person-photo-input">Photo:</label>
+              <label for="person-photo-input">Photo</label>
               <input type="file" id="person-photo-input" accept="image/*">
               <div id="person-photo-preview" class="photo-preview"></div>
             </div>
             <div class="form-group">
-              <label>Phone Numbers:</label>
+              <label>Phone Numbers</label>
               <div id="phones-container"></div>
               <button type="button" id="add-phone-btn" class="btn-sm">+ Add Phone</button>
             </div>
             <div class="form-group">
-              <label>Email Addresses:</label>
+              <label>Email Addresses</label>
               <div id="emails-container"></div>
               <button type="button" id="add-email-btn" class="btn-sm">+ Add Email</button>
             </div>
             <div class="form-group">
-              <label>Relationships:</label>
+              <label>Relationships</label>
               <div id="relationships-container"></div>
               <button type="button" id="add-relationship-btn" class="btn-sm">+ Add Relationship</button>
             </div>
             <div class="form-group">
-              <label for="person-notes">Notes:</label>
+              <label for="person-notes">Notes</label>
               <textarea id="person-notes" rows="3" placeholder="Additional details..."></textarea>
             </div>
-            <button type="submit" class="btn btn-primary" id="save-person-btn">Save Person</button>
+            <button type="submit" class="btn btn-mint" id="save-person-btn">Save Person</button>
           </form>
-        </div>
-
-        <div class="card list-card">
-          <h2>People Directory</h2>
-          <div class="form-group">
-            <input type="text" id="people-search-input" placeholder="Search people by name, code, phone, email..." autocomplete="off">
-          </div>
-          <div id="people-list" class="item-list"></div>
         </div>
 
         <div id="person-details-modal" class="modal hidden">
@@ -317,42 +353,78 @@
 
       <!-- JOURNAL TAB -->
       <section id="tab-journal" class="tab-content">
-        <div class="card journal-header-card">
-          <div class="journal-top-bar">
-            <h2>Timeline</h2>
-            <div class="journal-toolbar-actions">
-              <input type="date" id="journal-date-picker" class="journal-date-input" aria-label="Select journal date">
-              <button type="button" id="journal-search-toggle-btn" class="btn-sm" title="Search logs">🔍</button>
-            </div>
+        <div class="dark-search-banner">
+          <div class="journal-dark-bar">
+            <input type="date" id="journal-date-picker" class="journal-date-dark" aria-label="Select journal date">
+            <button type="button" id="journal-search-toggle-btn" class="mint-icon-btn" title="Search logs" aria-label="Search logs">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            </button>
           </div>
-
           <div id="journal-search-box" class="journal-search-wrap hidden">
             <input type="text" id="journal-search-input" placeholder="Search log text or label..." autocomplete="off">
           </div>
-
-          <div id="journal-week-strip" class="journal-week-strip"></div>
         </div>
 
         <div class="card journal-filter-card">
-          <div class="journal-filter-label">Filter by Label(s):</div>
+          <div class="journal-filter-label">Label</div>
           <div id="journal-label-chips" class="journal-label-chips"></div>
+          <div id="journal-week-strip" class="journal-week-strip" style="margin-top:12px;"></div>
         </div>
 
         <div class="card">
-          <h3 id="journal-selected-day-heading" class="journal-section-heading">Today</h3>
+          <div class="card-title-row">
+            <h3 id="journal-selected-day-heading" class="journal-section-heading" style="margin-bottom:0;">Today</h3>
+            <button type="button" id="journal-quick-add-btn" class="btn-pill-mint">+ Log</button>
+          </div>
+          <div id="journal-quick-form" class="hidden" style="margin-bottom:14px; padding-bottom:12px; border-bottom:1px solid var(--border-color);">
+            <input type="text" id="journal-quick-label" placeholder="Label (e.g., General, Health, Work)..." style="margin-bottom:8px;">
+            <textarea id="journal-quick-text" rows="2" placeholder="Write a timeline entry..." style="margin-bottom:8px;"></textarea>
+            <div style="display:flex; gap:8px;">
+              <button type="button" id="journal-quick-save-btn" class="btn btn-mint btn-sm">Save Entry</button>
+              <button type="button" id="journal-quick-cancel-btn" class="btn btn-secondary btn-sm">Cancel</button>
+            </div>
+          </div>
           <div id="journal-timeline-container" class="journal-timeline"></div>
         </div>
       </section>
     </main>
 
+    <!-- Bottom Floating Dock Navigation -->
+    <nav class="bottom-nav-dock" aria-label="Main Navigation">
+      <button class="tab-btn active" data-tab="home">
+        <svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+        <span>Home</span>
+      </button>
+      <button class="tab-btn" data-tab="tasks">
+        <svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+        <span>Tasks</span>
+      </button>
+      <button class="tab-btn" data-tab="events">
+        <svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+        <span>Events</span>
+      </button>
+      <button class="tab-btn" data-tab="reminders">
+        <svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+        <span>Reminders</span>
+      </button>
+      <button class="tab-btn" data-tab="people">
+        <svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <span>People</span>
+      </button>
+      <button class="tab-btn" data-tab="journal">
+        <svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        <span>Journal</span>
+      </button>
+    </nav>
+
     <!-- SETTINGS MODAL -->
     <div id="settings-modal" class="modal hidden">
       <div class="modal-content">
         <span class="close-modal" id="close-settings-modal">&times;</span>
-        <h2>Settings & Backup</h2>
+        <h2>Settings &amp; Backup</h2>
 
         <div class="settings-section">
-          <h3>Manage Custom Lists & Projects</h3>
+          <h3>Manage Custom Lists &amp; Projects</h3>
           <div class="form-group">
             <label for="settings-delete-project-select">Delete Custom Project:</label>
             <div class="inline-select-btn">
@@ -371,12 +443,12 @@
         <hr>
 
         <div class="settings-section">
-          <h3>Folder Auto & Manual Backup</h3>
+          <h3>Folder Auto &amp; Manual Backup</h3>
           <div id="backup-folder-status" class="backup-status-text">No backup folder selected.</div>
           <div id="backup-last-run-status" class="backup-status-text">Last daily auto-backup: Never</div>
           <div class="backup-btn-stack">
             <button type="button" id="select-backup-folder-btn" class="btn btn-secondary">Select Backup Folder</button>
-            <button type="button" id="push-backup-btn" class="btn btn-primary">Push Backup</button>
+            <button type="button" id="push-backup-btn" class="btn btn-mint">Push Backup</button>
             <button type="button" id="update-from-backup-btn" class="btn btn-secondary">Update Data from Backup</button>
           </div>
           <input type="file" id="fallback-backup-file-input" accept=".json" class="hidden">
@@ -400,7 +472,7 @@
       <div class="modal-content modal-sm">
         <h3 id="action-modal-title">Item Options</h3>
         <div class="action-modal-buttons">
-          <button type="button" id="action-edit-btn" class="btn btn-primary">Edit</button>
+          <button type="button" id="action-edit-btn" class="btn btn-mint">Edit</button>
           <button type="button" id="action-duplicate-btn" class="btn btn-secondary hidden">Duplicate</button>
           <button type="button" id="action-delete-btn" class="btn btn-danger">Delete</button>
           <button type="button" id="action-cancel-btn" class="btn btn-secondary">Cancel</button>
