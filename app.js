@@ -1,4 +1,4 @@
-// Rolodex PWA - Version 8 Codebase
+// Rolodex PWA - Version 9 Codebase
 const DB_NAME = 'RolodexDB';
 const DB_VERSION = 2;
 const BACKUP_FILENAME = 'rolodex_backup.json';
@@ -345,7 +345,6 @@ function registerServiceWorker() {
 function setupEventListeners() {
   document.getElementById('settings-btn').addEventListener('click', async () => {
     renderThemeOptions();
-    renderSettingsDropdowns();
     await refreshBackupStatusUI();
     document.getElementById('settings-modal').classList.remove('hidden');
   });
@@ -355,7 +354,7 @@ function setupEventListeners() {
 
   document.getElementById('select-backup-folder-btn').addEventListener('click', selectBackupFolder);
   document.getElementById('push-backup-btn').addEventListener('click', () => {
-    if (confirm('Push current app data to backup?')) pushBackupToFolder(false);
+    pushBackupToFolder(false);
   });
   document.getElementById('share-backup-btn')?.addEventListener('click', shareBackupFile);
   document.getElementById('update-from-backup-btn').addEventListener('click', updateDataFromBackup);
@@ -511,9 +510,6 @@ function setupEventListeners() {
     });
   }
 
-  document.getElementById('settings-delete-project-btn').addEventListener('click', deleteSelectedProject);
-  document.getElementById('settings-delete-aspect-btn').addEventListener('click', deleteSelectedAspect);
-
   document.getElementById('action-cancel-btn').addEventListener('click', () => {
     document.getElementById('action-modal').classList.add('hidden');
   });
@@ -549,7 +545,7 @@ function renderAll() {
   renderJournal();
 }
 
-// --- UNIFIED SEARCHABLE SINGLE-SELECT DROPDOWN (matches Event Person Search) ---
+// --- UNIFIED SEARCHABLE SINGLE-SELECT DROPDOWN ---
 function setupSearchableDropdown({ searchId, hiddenId, resultsId, getOptions, onSelect, createLabel, onCreate }) {
   const searchInput = document.getElementById(searchId);
   const hiddenInput = document.getElementById(hiddenId);
@@ -657,7 +653,7 @@ function setupAllStandardDropdowns() {
   setDropdownValue('person-type-search', 'person-type', 'General');
 }
 
-// --- TASK PERIOD MATCHING (Fixes "This Week" / Month / Quarter / Date gap) ---
+// --- TASK PERIOD MATCHING ---
 function isTaskOnDate(task, targetDate) {
   if (!task || !task.deadline) return false;
   const targetStr = toIsoDateStr(parseLocalDate(targetDate));
@@ -793,7 +789,6 @@ function renderAgendaSummary(tasks, events, reminders) {
       const isRoutine = Boolean(r.routine);
       const allOccs = getReminderOccurrenceDates(r);
 
-      // Deduplicate occurrence dates per reminder for each period bucket
       const seenToday = new Set();
       const seenWeek = new Set();
       const seenMonth = new Set();
@@ -802,13 +797,11 @@ function renderAgendaSummary(tasks, events, reminders) {
       allOccs.forEach(occ => {
         if (!occ || !occ.date) return;
 
-        // Today: both routine and non-routine occurrences on today
         if (occ.date === todayStr && !seenToday.has(occ.date)) {
           seenToday.add(occ.date);
           todayEntries.push({ reminder: r, occ });
         }
 
-        // Routine reminders show ONLY in Today's list
         if (isRoutine) return;
 
         const dObj = parseLocalDate(occ.date);
@@ -817,19 +810,16 @@ function renderAgendaSummary(tasks, events, reminders) {
         const isThisMonthDate = isDateWithinRange(dObj, monthRange);
         const isThisQuarterDate = isDateWithinRange(dObj, quarterRange);
 
-        // This Week: non-routine occurrences in week OTHER than today
         if (!isTodayDate && isThisWeekDate && !seenWeek.has(occ.date)) {
           seenWeek.add(occ.date);
           weekEntries.push({ reminder: r, occ });
         }
 
-        // This Month: non-routine occurrences in month OTHER than today and week
         if (!isTodayDate && !isThisWeekDate && isThisMonthDate && !seenMonth.has(occ.date)) {
           seenMonth.add(occ.date);
           monthEntries.push({ reminder: r, occ });
         }
 
-        // This Quarter: non-routine occurrences in quarter OTHER than today, week, and month
         if (!isTodayDate && !isThisWeekDate && !isThisMonthDate && isThisQuarterDate && !seenQuarter.has(occ.date)) {
           seenQuarter.add(occ.date);
           quarterEntries.push({ reminder: r, occ });
@@ -1467,7 +1457,7 @@ async function handleReminderSubmit(e) {
   renderHome();
 }
 
-// --- PEOPLE TAB: Filter by Type + Add New Type + Search ---
+// --- PEOPLE TAB ---
 function openFullPhotoModal(src, title = 'Photo') {
   if (!src) return;
   document.getElementById('photo-viewer-title').textContent = title;
@@ -1968,38 +1958,6 @@ function editItem(storeName, item) {
 }
 
 // --- SETTINGS & BACKUP ---
-function renderSettingsDropdowns() {
-  const pSelect = document.getElementById('settings-delete-project-select');
-  pSelect.innerHTML = customProjects.filter(p => p !== 'Default Tasks').map(p => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join('') || '<option value="">No custom projects</option>';
-
-  const aSelect = document.getElementById('settings-delete-aspect-select');
-  aSelect.innerHTML = customAspects.filter(a => a !== 'Daily').map(a => `<option value="${escapeHtml(a)}">${escapeHtml(a)}</option>`).join('') || '<option value="">No custom aspects</option>';
-}
-
-function deleteSelectedProject() {
-  const val = document.getElementById('settings-delete-project-select').value;
-  if (!val) return;
-  customProjects = customProjects.filter(p => p !== val);
-  if (currentProject === val) currentProject = 'All';
-  if (document.getElementById('task-project').value === val) {
-    setDropdownValue('task-project-search', 'task-project', 'Default Tasks');
-  }
-  renderSettingsDropdowns();
-  renderTasks();
-}
-
-function deleteSelectedAspect() {
-  const val = document.getElementById('settings-delete-aspect-select').value;
-  if (!val) return;
-  customAspects = customAspects.filter(a => a !== val);
-  if (currentAspect === val) currentAspect = 'Daily';
-  if (document.getElementById('reminder-aspect').value === val) {
-    setDropdownValue('reminder-aspect-search', 'reminder-aspect', 'Daily');
-  }
-  renderSettingsDropdowns();
-  renderReminders();
-}
-
 function downloadJsonFile(jsonText, filename = BACKUP_FILENAME) {
   const blob = new Blob([jsonText], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
@@ -2072,6 +2030,31 @@ async function verifyDirPermission(handle, mode = 'readwrite') {
   return false;
 }
 
+async function readBackupFileFromFolder(handle) {
+  if (!handle) return null;
+  const hasRead = await verifyDirPermission(handle, 'read');
+  if (!hasRead) return null;
+  try {
+    const fileHandle = await handle.getFileHandle(BACKUP_FILENAME, { create: false });
+    const file = await fileHandle.getFile();
+    const text = await file.text();
+    return JSON.parse(text);
+  } catch (_) {
+    return null;
+  }
+}
+
+async function promptUpdateFromExistingBackup(existingData) {
+  if (!existingData) return false;
+  const shouldUpdate = confirm(
+    `An existing ${BACKUP_FILENAME} was found. Do you want to update app data from this backup before continuing?`
+  );
+  if (!shouldUpdate) return false;
+  await applyBackupPayload(existingData);
+  alert('App data updated from existing backup!');
+  return true;
+}
+
 async function initBackupSystem() {
   const savedHandle = await getMeta('backupDirHandle');
   if (savedHandle) backupDirHandle = savedHandle;
@@ -2089,7 +2072,7 @@ async function refreshBackupStatusUI() {
   } else if (window.showDirectoryPicker) {
     folderStatus.textContent = 'No backup folder selected.';
   } else {
-    folderStatus.textContent = 'Folder picker not supported in this browser; using file download/picker fallback.';
+    folderStatus.textContent = 'Folder picker not supported in this browser; using file picker/share.';
   }
 
   const lastAutoDate = await getMeta('lastAutoBackupDate');
@@ -2106,13 +2089,32 @@ async function selectBackupFolder() {
     backupDirHandle = handle;
     await setMeta('backupDirHandle', handle);
     await refreshBackupStatusUI();
-    await pushBackupToFolder(true);
+
+    const existingData = await readBackupFileFromFolder(handle);
+    if (existingData) {
+      await promptUpdateFromExistingBackup(existingData);
+      return;
+    }
+
+    await pushBackupToFolder(true, true);
   } catch (err) {
     if (err && err.name !== 'AbortError') alert('Could not select backup folder.');
   }
 }
 
-async function pushBackupToFolder(isAuto = false) {
+async function pushBackupToFolder(isAuto = false, skipExistingCheck = false) {
+  if (!isAuto && !skipExistingCheck && backupDirHandle) {
+    const existingData = await readBackupFileFromFolder(backupDirHandle);
+    if (existingData) {
+      const updated = await promptUpdateFromExistingBackup(existingData);
+      if (updated) return true;
+    }
+  }
+
+  if (!isAuto && !confirm('Push current app data to backup?')) {
+    return false;
+  }
+
   const payload = await buildFullBackupPayload();
   const jsonText = JSON.stringify(payload, null, 2);
 
@@ -2140,7 +2142,7 @@ async function runDailyAutoBackupIfNeeded() {
   if (lastAutoDate === todayStr) return;
 
   if (backupDirHandle && await verifyDirPermission(backupDirHandle, 'readwrite')) {
-    const ok = await pushBackupToFolder(true);
+    const ok = await pushBackupToFolder(true, true);
     if (ok) {
       await setMeta('lastAutoBackupDate', todayStr);
       await refreshBackupStatusUI();
@@ -2186,18 +2188,28 @@ async function shareBackupFile() {
   const jsonText = JSON.stringify(payload, null, 2);
   const file = new File([jsonText], BACKUP_FILENAME, { type: 'application/json' });
 
-  if (navigator.share && (!navigator.canShare || navigator.canShare({ files: [file] }))) {
+  if (typeof navigator.share === 'function') {
+    const shareDataWithFile = {
+      title: 'Rolodex Backup',
+      text: `Rolodex backup (${BACKUP_FILENAME})`,
+      files: [file]
+    };
+
     try {
+      if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+        await navigator.share(shareDataWithFile);
+        return;
+      }
       await navigator.share({
         title: 'Rolodex Backup',
-        text: `Rolodex backup (${BACKUP_FILENAME})`,
-        files: [file]
+        text: `${BACKUP_FILENAME}\n\n${jsonText}`
       });
       return;
     } catch (err) {
       if (err && err.name === 'AbortError') return;
     }
   }
+
   downloadJsonFile(jsonText, BACKUP_FILENAME);
 }
 
