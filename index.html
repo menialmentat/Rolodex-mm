@@ -91,10 +91,28 @@
           <div class="modal-content swipeable-modal-content">
             <div class="swipe-pill-indicator" aria-hidden="true"></div>
             <div id="day-modal-header" class="day-modal-header">
-              <span id="day-modal-date-left" class="day-header-left"></span>
+              <div class="day-header-left-group">
+                <button type="button" id="day-prev-btn" class="day-step-btn" title="Previous Day" aria-label="Previous Day">&lsaquo;</button>
+                <span id="day-modal-date-left" class="day-header-left"></span>
+              </div>
               <span id="day-modal-day-center" class="day-header-center"></span>
-              <span id="day-modal-sec-right" class="day-header-right"></span>
+              <div class="day-header-right-group">
+                <span id="day-modal-sec-right" class="day-header-right"></span>
+                <button type="button" id="day-next-btn" class="day-step-btn" title="Next Day" aria-label="Next Day">&rsaquo;</button>
+              </div>
             </div>
+
+            <div class="day-view-mode-bar">
+              <span id="day-view-mode-label" class="subtitle-caption">Tasks &amp; Events</span>
+              <input
+                type="checkbox"
+                id="day-view-reminders-toggle"
+                class="pill-toggle"
+                role="switch"
+                aria-label="Toggle reminders in day view"
+              >
+            </div>
+
             <div id="day-modal-body"></div>
           </div>
         </div>
@@ -196,6 +214,11 @@
           </form>
         </div>
 
+        <div class="sub-nav-bar">
+          <div class="scrollable-chips" id="event-type-chips"></div>
+          <button type="button" id="add-event-type-btn" class="btn-pill-dark">+ Event Type</button>
+        </div>
+
         <div class="card list-card">
           <div class="quarter-nav-bar">
             <button type="button" id="prev-quarter-btn" class="nav-arrow" aria-label="Previous quarter">&lsaquo;</button>
@@ -251,23 +274,57 @@
                 </label>
               </div>
             </div>
+
             <div class="form-group">
-              <label>Repetition</label>
-              <div class="repeat-config">
-                <span>Every</span>
-                <input type="number" id="reminder-weeks-interval" min="1" value="1" style="width: 64px;">
-                <span>week(s) on:</span>
+              <div class="repeat-header-row">
+                <label style="margin-bottom:0;">Repeats</label>
+                <input
+                  type="checkbox"
+                  id="reminder-repeats-toggle"
+                  class="pill-toggle"
+                  role="switch"
+                  checked
+                  aria-label="Toggle whether reminder repeats"
+                >
               </div>
-              <div class="day-toggle-bar">
-                <button type="button" class="day-chip" data-day="0">S</button>
-                <button type="button" class="day-chip" data-day="1">M</button>
-                <button type="button" class="day-chip" data-day="2">T</button>
-                <button type="button" class="day-chip" data-day="3">W</button>
-                <button type="button" class="day-chip" data-day="4">T</button>
-                <button type="button" class="day-chip" data-day="5">F</button>
-                <button type="button" class="day-chip" data-day="6">S</button>
+
+              <div id="reminder-repeat-options" class="repeat-options-box">
+                <div class="repeat-mode-tabs">
+                  <button type="button" id="repeat-mode-weekly-btn" class="chip active">Weekly</button>
+                  <button type="button" id="repeat-mode-monthly-btn" class="chip">Monthly</button>
+                </div>
+
+                <div id="weekly-repeat-panel">
+                  <div class="repeat-config">
+                    <span>Every</span>
+                    <input type="number" id="reminder-weeks-interval" min="1" value="1" style="width: 64px;">
+                    <span>week(s) on:</span>
+                  </div>
+                  <div class="day-toggle-bar">
+                    <button type="button" class="day-chip" data-day="0">S</button>
+                    <button type="button" class="day-chip" data-day="1">M</button>
+                    <button type="button" class="day-chip" data-day="2">T</button>
+                    <button type="button" class="day-chip" data-day="3">W</button>
+                    <button type="button" class="day-chip" data-day="4">T</button>
+                    <button type="button" class="day-chip" data-day="5">F</button>
+                    <button type="button" class="day-chip" data-day="6">S</button>
+                  </div>
+                </div>
+
+                <div id="monthly-repeat-panel" class="hidden">
+                  <div class="repeat-config" style="margin-bottom:8px;">
+                    <span>Every</span>
+                    <input type="number" id="reminder-months-interval" min="1" value="1" style="width: 64px;">
+                    <span>month(s)</span>
+                  </div>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="reminder-every-month-check" checked>
+                    <span>Every month (on start day of month)</span>
+                  </label>
+                </div>
               </div>
             </div>
+
             <button type="submit" class="btn btn-mint" id="save-reminder-btn">+ Save Reminder</button>
           </form>
         </div>
@@ -329,58 +386,61 @@
           <div id="people-list" class="item-list"></div>
         </div>
 
-        <div id="person-form-card" class="card form-card hidden">
-          <div class="card-title-row">
-            <h2 id="person-form-heading">Add / Edit Person</h2>
-            <button type="button" id="cancel-person-form-btn" class="btn-sm">Close</button>
-          </div>
-          <form id="person-form">
-            <input type="hidden" id="person-id">
-            <input type="hidden" id="person-serial-code">
-            <div class="form-group">
-              <label for="person-name">Full Name</label>
-              <input type="text" id="person-name" required placeholder="Contact name...">
-            </div>
-            <div class="form-group">
-              <label for="person-type-search">Type</label>
-              <div class="searchable-select-container">
-                <input type="text" id="person-type-search" placeholder="Type to search or select person type..." autocomplete="off">
-                <input type="hidden" id="person-type" value="General">
-                <div id="person-type-results" class="search-results-dropdown hidden"></div>
-              </div>
-            </div>
-            <div class="form-group">
-              <label for="person-photo-input">Photo</label>
-              <input type="file" id="person-photo-input" accept="image/*">
-              <div id="person-photo-preview" class="photo-preview"></div>
-            </div>
-            <div class="form-group">
-              <label>Phone Numbers</label>
-              <div id="phones-container"></div>
-              <button type="button" id="add-phone-btn" class="btn-sm">+ Add Phone</button>
-            </div>
-            <div class="form-group">
-              <label>Email Addresses</label>
-              <div id="emails-container"></div>
-              <button type="button" id="add-email-btn" class="btn-sm">+ Add Email</button>
-            </div>
-            <div class="form-group">
-              <label>Relationships</label>
-              <div id="relationships-container"></div>
-              <button type="button" id="add-relationship-btn" class="btn-sm">+ Add Relationship</button>
-            </div>
-            <div class="form-group">
-              <label for="person-notes">Notes</label>
-              <textarea id="person-notes" rows="3" placeholder="Additional details..."></textarea>
-            </div>
-            <button type="submit" class="btn btn-mint" id="save-person-btn">Save Person</button>
-          </form>
-        </div>
-
+        <!-- Person View & Inline Edit Modal -->
         <div id="person-details-modal" class="modal hidden">
           <div class="modal-content">
             <span class="close-modal" id="close-person-modal">&times;</span>
             <div id="person-details-body"></div>
+            <div id="person-inline-editor" class="person-inline-editor hidden"></div>
+          </div>
+        </div>
+
+        <!-- Add Person Modal -->
+        <div id="add-person-modal" class="modal hidden">
+          <div class="modal-content">
+            <span class="close-modal" id="close-add-person-modal">&times;</span>
+            <h2 id="person-form-heading">Add Person</h2>
+            <form id="person-form">
+              <input type="hidden" id="person-id">
+              <input type="hidden" id="person-serial-code">
+              <div class="form-group">
+                <label for="person-name">Full Name</label>
+                <input type="text" id="person-name" required placeholder="Contact name...">
+              </div>
+              <div class="form-group">
+                <label for="person-type-search">Type</label>
+                <div class="searchable-select-container">
+                  <input type="text" id="person-type-search" placeholder="Type to search or select person type..." autocomplete="off">
+                  <input type="hidden" id="person-type" value="General">
+                  <div id="person-type-results" class="search-results-dropdown hidden"></div>
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="person-photo-input">Photo</label>
+                <input type="file" id="person-photo-input" accept="image/*">
+                <div id="person-photo-preview" class="photo-preview"></div>
+              </div>
+              <div class="form-group">
+                <label>Phone Numbers</label>
+                <div id="phones-container"></div>
+                <button type="button" id="add-phone-btn" class="btn-sm">+ Add Phone</button>
+              </div>
+              <div class="form-group">
+                <label>Email Addresses</label>
+                <div id="emails-container"></div>
+                <button type="button" id="add-email-btn" class="btn-sm">+ Add Email</button>
+              </div>
+              <div class="form-group">
+                <label>Relationships</label>
+                <div id="relationships-container"></div>
+                <button type="button" id="add-relationship-btn" class="btn-sm">+ Add Relationship</button>
+              </div>
+              <div class="form-group">
+                <label for="person-notes">Notes</label>
+                <textarea id="person-notes" rows="3" placeholder="Additional details..."></textarea>
+              </div>
+              <button type="submit" class="btn btn-mint" id="save-person-btn">Save Person</button>
+            </form>
           </div>
         </div>
       </section>
@@ -465,15 +525,29 @@
 
         <div class="settings-section">
           <h3>Folder Auto &amp; Manual Backup</h3>
-          <div id="backup-folder-status" class="backup-status-text">No backup folder selected.</div>
+          <div id="backup-folder-status" class="backup-status-text">Default folder: Not set</div>
           <div id="backup-last-run-status" class="backup-status-text">Last daily auto-backup: Never</div>
           <div class="backup-btn-stack">
-            <button type="button" id="select-backup-folder-btn" class="btn btn-secondary">Select Backup Folder</button>
             <button type="button" id="push-backup-btn" class="btn btn-mint">Push Backup</button>
             <button type="button" id="share-backup-btn" class="btn btn-secondary">Share Backup</button>
             <button type="button" id="update-from-backup-btn" class="btn btn-secondary">Update Data from Backup</button>
           </div>
           <input type="file" id="fallback-backup-file-input" accept=".json" class="hidden">
+        </div>
+      </div>
+    </div>
+
+    <!-- SHARE BACKUP OPTIONS MODAL -->
+    <div id="share-backup-modal" class="modal hidden">
+      <div class="modal-content modal-sm">
+        <span class="close-modal" id="close-share-backup-modal">&times;</span>
+        <h3>Share Backup</h3>
+        <p class="text-muted" style="font-size:12px; margin-top:4px;">Choose how to share your Rolodex backup file or data:</p>
+        <div class="action-modal-buttons">
+          <button type="button" id="share-option-system-btn" class="btn btn-mint">System Share Sheet</button>
+          <button type="button" id="share-option-download-btn" class="btn btn-secondary">Download Backup JSON</button>
+          <button type="button" id="share-option-copy-btn" class="btn btn-secondary">Copy Backup JSON</button>
+          <button type="button" id="share-option-cancel-btn" class="btn btn-secondary">Cancel</button>
         </div>
       </div>
     </div>
