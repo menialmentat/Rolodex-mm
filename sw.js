@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rolodex-cache-v10';
+const CACHE_NAME = 'rolodex-cache-v11';
 const ASSETS = [
   './',
   './index.html',

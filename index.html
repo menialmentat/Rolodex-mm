@@ -120,100 +120,74 @@
 
       <!-- TASKS TAB -->
       <section id="tab-tasks" class="tab-content">
-        <div class="card form-card collapsible-form-card">
-          <div class="card-title-row">
-            <h2>New Task</h2>
-            <span class="badge-mint">Action</span>
-          </div>
-          <form id="task-form">
-            <input type="hidden" id="task-id">
-            <div class="form-group">
-              <label for="task-title">Task Name</label>
-              <input type="text" id="task-title" required placeholder="e.g., Call Partner...">
-            </div>
-            <div class="form-group">
-              <label for="task-assigned-search">Assigned Person</label>
-              <div class="searchable-select-container">
-                <input type="text" id="task-assigned-search" placeholder="Search person by name or code..." autocomplete="off">
-                <input type="hidden" id="task-assigned">
-                <div id="task-assigned-results" class="search-results-dropdown hidden"></div>
-              </div>
-            </div>
-            <div class="form-row-2col">
-              <div class="form-group">
-                <label for="task-project-search">Project</label>
-                <div class="searchable-select-container">
-                  <input type="text" id="task-project-search" placeholder="Select or search project..." autocomplete="off">
-                  <input type="hidden" id="task-project" value="Default Tasks">
-                  <div id="task-project-results" class="search-results-dropdown hidden"></div>
-                </div>
-              </div>
-              <div class="form-group">
-                <label for="task-deadline-type">Deadline Type</label>
-                <select id="task-deadline-type">
-                  <option value="date">Date</option>
-                  <option value="week">Week</option>
-                  <option value="month">Month</option>
-                  <option value="quarter">Quarter</option>
-                </select>
-              </div>
-            </div>
-            <div class="form-group">
-              <label for="task-deadline-val">Deadline</label>
-              <div id="task-deadline-input-container">
-                <input type="date" id="task-deadline-val" required>
-              </div>
-            </div>
-            <button type="submit" class="btn btn-mint" id="save-task-btn">+ Save Task</button>
-          </form>
-        </div>
-
         <div class="sub-nav-bar">
           <div class="scrollable-chips" id="project-chips"></div>
           <button id="add-project-btn" class="btn-pill-dark">+ Project</button>
         </div>
 
         <div class="card list-card">
-          <h2>Tasks Scheduled</h2>
+          <div class="card-title-row">
+            <h2>Tasks Scheduled</h2>
+            <button type="button" id="open-new-task-modal-btn" class="btn-pill-mint">+ New Task</button>
+          </div>
           <div id="tasks-list" class="item-list"></div>
+        </div>
+
+        <!-- Task Modal -->
+        <div id="task-modal" class="modal hidden">
+          <div class="modal-content">
+            <span class="close-modal" id="close-task-modal">&times;</span>
+            <div class="card-title-row" style="padding-right: 26px;">
+              <h2 id="task-modal-heading">New Task</h2>
+              <span class="badge-mint">Action</span>
+            </div>
+            <form id="task-form">
+              <input type="hidden" id="task-id">
+              <div class="form-group">
+                <label for="task-title">Task Name</label>
+                <input type="text" id="task-title" required placeholder="e.g., Call Partner...">
+              </div>
+              <div class="form-group">
+                <label for="task-assigned-search">Assigned Person</label>
+                <div class="searchable-select-container">
+                  <input type="text" id="task-assigned-search" placeholder="Search person by name or code..." autocomplete="off">
+                  <input type="hidden" id="task-assigned">
+                  <div id="task-assigned-results" class="search-results-dropdown hidden"></div>
+                </div>
+              </div>
+              <div class="form-row-2col">
+                <div class="form-group">
+                  <label for="task-project-search">Project</label>
+                  <div class="searchable-select-container">
+                    <input type="text" id="task-project-search" placeholder="Select or search project..." autocomplete="off">
+                    <input type="hidden" id="task-project" value="Default Tasks">
+                    <div id="task-project-results" class="search-results-dropdown hidden"></div>
+                  </div>
+                </div>
+                <div class="form-group">
+                  <label for="task-deadline-type">Deadline Type</label>
+                  <select id="task-deadline-type">
+                    <option value="date">Date</option>
+                    <option value="week">Week</option>
+                    <option value="month">Month</option>
+                    <option value="quarter">Quarter</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="task-deadline-val">Deadline</label>
+                <div id="task-deadline-input-container">
+                  <input type="date" id="task-deadline-val" required>
+                </div>
+              </div>
+              <button type="submit" class="btn btn-mint" id="save-task-btn">+ Save Task</button>
+            </form>
+          </div>
         </div>
       </section>
 
       <!-- EVENTS TAB -->
       <section id="tab-events" class="tab-content">
-        <div class="card form-card">
-          <div class="card-title-row">
-            <h2>New Event</h2>
-            <span class="badge-mint">Annual</span>
-          </div>
-          <form id="event-form">
-            <input type="hidden" id="event-id">
-            <div class="form-group">
-              <label for="event-person-search">Person(s) Involved</label>
-              <div class="searchable-multi-select">
-                <input type="text" id="event-person-search" placeholder="Type to search and select person..." autocomplete="off">
-                <div id="event-selected-tags" class="selected-tags-container"></div>
-                <div id="event-person-results" class="search-results-dropdown hidden"></div>
-              </div>
-            </div>
-            <div class="form-row-2col">
-              <div class="form-group">
-                <label for="event-type-search">Event Type</label>
-                <div class="searchable-select-container">
-                  <input type="text" id="event-type-search" placeholder="Type to search or select event type..." autocomplete="off">
-                  <input type="hidden" id="event-type" value="Birthday" required>
-                  <div id="event-type-results" class="search-results-dropdown hidden"></div>
-                </div>
-              </div>
-              <div class="form-group">
-                <label for="event-date">Date</label>
-                <input type="date" id="event-date" required>
-              </div>
-            </div>
-            <button type="submit" class="btn btn-mint" id="save-event-btn">+ Save Event</button>
-          </form>
-        </div>
-
         <div class="sub-nav-bar">
           <div class="scrollable-chips" id="event-type-chips"></div>
           <button type="button" id="add-event-type-btn" class="btn-pill-dark">+ Event Type</button>
@@ -228,107 +202,55 @@
             </div>
             <button type="button" id="next-quarter-btn" class="nav-arrow" aria-label="Next quarter">&rsaquo;</button>
           </div>
+          <div style="display:flex; justify-content:flex-end; margin-bottom:12px;">
+            <button type="button" id="open-new-event-modal-btn" class="btn-pill-mint">+ New Event</button>
+          </div>
           <div id="events-list" class="item-list"></div>
           <div id="events-quarter-reset-wrap" class="action-bar-bottom hidden">
             <button type="button" id="reset-quarter-btn" class="btn btn-secondary btn-sm">Reset to Current Quarter</button>
+          </div>
+        </div>
+
+        <!-- Event Modal -->
+        <div id="event-modal" class="modal hidden">
+          <div class="modal-content">
+            <span class="close-modal" id="close-event-modal">&times;</span>
+            <div class="card-title-row" style="padding-right: 26px;">
+              <h2 id="event-modal-heading">New Event</h2>
+              <span class="badge-mint">Annual</span>
+            </div>
+            <form id="event-form">
+              <input type="hidden" id="event-id">
+              <div class="form-group">
+                <label for="event-person-search">Person(s) Involved</label>
+                <div class="searchable-multi-select">
+                  <input type="text" id="event-person-search" placeholder="Type to search and select person..." autocomplete="off">
+                  <div id="event-selected-tags" class="selected-tags-container"></div>
+                  <div id="event-person-results" class="search-results-dropdown hidden"></div>
+                </div>
+              </div>
+              <div class="form-row-2col">
+                <div class="form-group">
+                  <label for="event-type-search">Event Type</label>
+                  <div class="searchable-select-container">
+                    <input type="text" id="event-type-search" placeholder="Type to search or select event type..." autocomplete="off">
+                    <input type="hidden" id="event-type" value="Birthday" required>
+                    <div id="event-type-results" class="search-results-dropdown hidden"></div>
+                  </div>
+                </div>
+                <div class="form-group">
+                  <label for="event-date">Date</label>
+                  <input type="date" id="event-date" required>
+                </div>
+              </div>
+              <button type="submit" class="btn btn-mint" id="save-event-btn">+ Save Event</button>
+            </form>
           </div>
         </div>
       </section>
 
       <!-- REMINDERS TAB -->
       <section id="tab-reminders" class="tab-content">
-        <div class="card form-card">
-          <div class="card-title-row">
-            <h2>New Reminder</h2>
-            <span class="badge-mint">Habit</span>
-          </div>
-          <form id="reminder-form">
-            <input type="hidden" id="reminder-id">
-            <div class="form-group">
-              <label for="reminder-title">Reminder</label>
-              <input type="text" id="reminder-title" required placeholder="e.g., Morning Meditation...">
-            </div>
-            <div class="form-row-2col">
-              <div class="form-group">
-                <label for="reminder-start-date">Start Date</label>
-                <input type="date" id="reminder-start-date" required>
-              </div>
-              <div class="form-group">
-                <label for="reminder-end-date">End Date</label>
-                <input type="date" id="reminder-end-date" value="2051-10-15" required>
-              </div>
-            </div>
-            <div class="form-row-2col" style="align-items:center;">
-              <div class="form-group">
-                <label for="reminder-aspect-search">Aspect / List</label>
-                <div class="searchable-select-container">
-                  <input type="text" id="reminder-aspect-search" placeholder="Type to search or select aspect..." autocomplete="off">
-                  <input type="hidden" id="reminder-aspect" value="Daily">
-                  <div id="reminder-aspect-results" class="search-results-dropdown hidden"></div>
-                </div>
-              </div>
-              <div class="form-group" style="padding-top:18px;">
-                <label for="reminder-routine" class="checkbox-inline">
-                  <input type="checkbox" id="reminder-routine">
-                  <span>Routine</span>
-                </label>
-              </div>
-            </div>
-
-            <div class="form-group">
-              <div class="repeat-header-row">
-                <label style="margin-bottom:0;">Repeats</label>
-                <input
-                  type="checkbox"
-                  id="reminder-repeats-toggle"
-                  class="pill-toggle"
-                  role="switch"
-                  checked
-                  aria-label="Toggle whether reminder repeats"
-                >
-              </div>
-
-              <div id="reminder-repeat-options" class="repeat-options-box">
-                <div class="repeat-mode-tabs">
-                  <button type="button" id="repeat-mode-weekly-btn" class="chip active">Weekly</button>
-                  <button type="button" id="repeat-mode-monthly-btn" class="chip">Monthly</button>
-                </div>
-
-                <div id="weekly-repeat-panel">
-                  <div class="repeat-config">
-                    <span>Every</span>
-                    <input type="number" id="reminder-weeks-interval" min="1" value="1" style="width: 64px;">
-                    <span>week(s) on:</span>
-                  </div>
-                  <div class="day-toggle-bar">
-                    <button type="button" class="day-chip" data-day="0">S</button>
-                    <button type="button" class="day-chip" data-day="1">M</button>
-                    <button type="button" class="day-chip" data-day="2">T</button>
-                    <button type="button" class="day-chip" data-day="3">W</button>
-                    <button type="button" class="day-chip" data-day="4">T</button>
-                    <button type="button" class="day-chip" data-day="5">F</button>
-                    <button type="button" class="day-chip" data-day="6">S</button>
-                  </div>
-                </div>
-
-                <div id="monthly-repeat-panel" class="hidden">
-                  <div class="repeat-config" style="margin-bottom:8px;">
-                    <span>Every</span>
-                    <input type="number" id="reminder-months-interval" min="1" value="1" style="width: 64px;">
-                    <span>month(s)</span>
-                  </div>
-                  <label class="checkbox-inline">
-                    <input type="checkbox" id="reminder-every-month-check" checked>
-                    <span>Every month (on start day of month)</span>
-                  </label>
-                </div>
-              </div>
-            </div>
-
-            <button type="submit" class="btn btn-mint" id="save-reminder-btn">+ Save Reminder</button>
-          </form>
-        </div>
-
         <div class="sub-nav-bar">
           <div class="scrollable-chips" id="aspect-chips"></div>
           <button id="add-aspect-btn" class="btn-pill-dark">+ Aspect</button>
@@ -359,8 +281,125 @@
         </div>
 
         <div class="card list-card">
-          <h2>Reminders List</h2>
+          <div class="card-title-row">
+            <h2>Reminders List</h2>
+            <button type="button" id="open-new-reminder-modal-btn" class="btn-pill-mint">+ New Reminder</button>
+          </div>
           <div id="reminders-list" class="item-list"></div>
+        </div>
+
+        <!-- Reminder Modal -->
+        <div id="reminder-modal" class="modal hidden">
+          <div class="modal-content">
+            <span class="close-modal" id="close-reminder-modal">&times;</span>
+            <div class="card-title-row" style="padding-right: 26px;">
+              <h2 id="reminder-modal-heading">New Reminder</h2>
+              <span class="badge-mint">Habit</span>
+            </div>
+            <form id="reminder-form">
+              <input type="hidden" id="reminder-id">
+              <div class="form-group">
+                <label for="reminder-title">Reminder</label>
+                <input type="text" id="reminder-title" required placeholder="e.g., Morning Meditation...">
+              </div>
+              <div class="form-row-2col">
+                <div class="form-group">
+                  <label for="reminder-start-date">Start Date</label>
+                  <input type="date" id="reminder-start-date" required>
+                </div>
+                <div class="form-group">
+                  <label for="reminder-end-date">End Date</label>
+                  <input type="date" id="reminder-end-date" value="2051-10-15" required>
+                </div>
+              </div>
+              <div class="form-row-2col" style="align-items:center;">
+                <div class="form-group">
+                  <label for="reminder-aspect-search">Aspect / List</label>
+                  <div class="searchable-select-container">
+                    <input type="text" id="reminder-aspect-search" placeholder="Type to search or select aspect..." autocomplete="off">
+                    <input type="hidden" id="reminder-aspect" value="Daily">
+                    <div id="reminder-aspect-results" class="search-results-dropdown hidden"></div>
+                  </div>
+                </div>
+                <div class="form-group" style="padding-top:18px;">
+                  <label for="reminder-routine" class="checkbox-inline">
+                    <input type="checkbox" id="reminder-routine">
+                    <span>Routine</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <div class="repeat-header-row">
+                  <label style="margin-bottom:0;">Repeats</label>
+                  <input
+                    type="checkbox"
+                    id="reminder-repeats-toggle"
+                    class="pill-toggle"
+                    role="switch"
+                    checked
+                    aria-label="Toggle whether reminder repeats"
+                  >
+                </div>
+
+                <div id="reminder-repeat-options" class="repeat-options-box">
+                  <label style="font-size:12px; color:var(--text-muted); margin-bottom:6px; display:block;">Every</label>
+                  <div class="repeat-every-row">
+                    <input type="number" id="reminder-repeat-interval" min="1" value="1" class="repeat-interval-box">
+                    <select id="reminder-repeat-unit" class="repeat-unit-select">
+                      <option value="week">week</option>
+                      <option value="month">month</option>
+                    </select>
+                  </div>
+
+                  <!-- Weekly Options -->
+                  <div id="weekly-repeat-panel" style="margin-top:10px;">
+                    <div class="day-toggle-bar">
+                      <button type="button" class="day-chip" data-day="0">S</button>
+                      <button type="button" class="day-chip" data-day="1">M</button>
+                      <button type="button" class="day-chip" data-day="2">T</button>
+                      <button type="button" class="day-chip" data-day="3">W</button>
+                      <button type="button" class="day-chip" data-day="4">T</button>
+                      <button type="button" class="day-chip" data-day="5">F</button>
+                      <button type="button" class="day-chip" data-day="6">S</button>
+                    </div>
+                  </div>
+
+                  <!-- Monthly Options (Matching reference screen) -->
+                  <div id="monthly-repeat-panel" class="hidden" style="margin-top:12px;">
+                    <label class="monthly-radio-row">
+                      <input type="radio" name="monthly-pattern-type" id="monthly-pattern-day" value="dayOfMonth" checked>
+                      <select id="monthly-day-select" class="monthly-inline-select"></select>
+                    </label>
+
+                    <label class="monthly-radio-row" style="margin-top:10px;">
+                      <input type="radio" name="monthly-pattern-type" id="monthly-pattern-nth" value="nthWeekday">
+                      <div class="monthly-nth-pair">
+                        <select id="monthly-week-num-select" class="monthly-inline-select">
+                          <option value="1">First</option>
+                          <option value="2">Second</option>
+                          <option value="3">Third</option>
+                          <option value="4">Fourth</option>
+                          <option value="-1">Last</option>
+                        </select>
+                        <select id="monthly-weekday-select" class="monthly-inline-select">
+                          <option value="0">Sun</option>
+                          <option value="1">Mon</option>
+                          <option value="2">Tue</option>
+                          <option value="3">Wed</option>
+                          <option value="4">Thu</option>
+                          <option value="5">Fri</option>
+                          <option value="6">Sat</option>
+                        </select>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <button type="submit" class="btn btn-mint" id="save-reminder-btn">+ Save Reminder</button>
+            </form>
+          </div>
         </div>
       </section>
 
@@ -386,12 +425,11 @@
           <div id="people-list" class="item-list"></div>
         </div>
 
-        <!-- Person View & Inline Edit Modal -->
+        <!-- Unified Person View & Direct-In-Box Edit Modal -->
         <div id="person-details-modal" class="modal hidden">
           <div class="modal-content">
             <span class="close-modal" id="close-person-modal">&times;</span>
             <div id="person-details-body"></div>
-            <div id="person-inline-editor" class="person-inline-editor hidden"></div>
           </div>
         </div>
 

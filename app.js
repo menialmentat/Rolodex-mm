@@ -1,4 +1,4 @@
-// Rolodex PWA - Version 10 Codebase
+// Rolodex PWA - Version 11 Codebase
 const DB_NAME = 'RolodexDB';
 const DB_VERSION = 2;
 const BACKUP_FILENAME = 'rolodex_backup.json';
@@ -36,6 +36,8 @@ let currentTheme = 'mint';
 let editingLogContext = null;
 let editingPersonPhoto = null;
 let activeDetailPersonId = null;
+let isPersonDetailEditing = false;
+let personEditDraft = null;
 let peopleSearchQuery = '';
 let journalSelectedDateStr = null;
 let journalSelectedLabels = [];
@@ -342,6 +344,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     customEventTypes = [...new Set(['Birthday', 'Anniversary', 'Death Anniversary', 'Other', ...savedEventTypes])];
   }
 
+  populateMonthlyDayDropdown(todayLocal.getDate());
   registerServiceWorker();
   setupTabNavigation();
   setupEventListeners();
@@ -444,7 +447,49 @@ function setupEventListeners() {
     });
   }
 
-  // People modal & inline edit controls
+  // Tasks Modal Controls
+  document.getElementById('open-new-task-modal-btn')?.addEventListener('click', () => {
+    resetTaskForm();
+    document.getElementById('task-modal')?.classList.remove('hidden');
+  });
+  document.getElementById('close-task-modal')?.addEventListener('click', () => {
+    document.getElementById('task-modal')?.classList.add('hidden');
+  });
+  document.getElementById('task-modal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'task-modal') {
+      document.getElementById('task-modal').classList.add('hidden');
+    }
+  });
+
+  // Events Modal Controls
+  document.getElementById('open-new-event-modal-btn')?.addEventListener('click', () => {
+    resetEventForm();
+    document.getElementById('event-modal')?.classList.remove('hidden');
+  });
+  document.getElementById('close-event-modal')?.addEventListener('click', () => {
+    document.getElementById('event-modal')?.classList.add('hidden');
+  });
+  document.getElementById('event-modal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'event-modal') {
+      document.getElementById('event-modal').classList.add('hidden');
+    }
+  });
+
+  // Reminders Modal Controls
+  document.getElementById('open-new-reminder-modal-btn')?.addEventListener('click', () => {
+    resetReminderForm();
+    document.getElementById('reminder-modal')?.classList.remove('hidden');
+  });
+  document.getElementById('close-reminder-modal')?.addEventListener('click', () => {
+    document.getElementById('reminder-modal')?.classList.add('hidden');
+  });
+  document.getElementById('reminder-modal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'reminder-modal') {
+      document.getElementById('reminder-modal').classList.add('hidden');
+    }
+  });
+
+  // People modal controls
   document.getElementById('toggle-person-form-btn')?.addEventListener('click', () => {
     resetPersonFormForCreate();
     document.getElementById('add-person-modal')?.classList.remove('hidden');
@@ -459,6 +504,8 @@ function setupEventListeners() {
   });
   document.getElementById('person-details-modal')?.addEventListener('click', (e) => {
     if (e.target.id === 'person-details-modal') {
+      isPersonDetailEditing = false;
+      personEditDraft = null;
       document.getElementById('person-details-modal').classList.add('hidden');
     }
   });
@@ -533,11 +580,19 @@ function setupEventListeners() {
   document.getElementById('reminder-repeats-toggle')?.addEventListener('change', (e) => {
     document.getElementById('reminder-repeat-options')?.classList.toggle('hidden', !e.target.checked);
   });
-  document.getElementById('repeat-mode-weekly-btn')?.addEventListener('click', () => {
-    setReminderRepeatMode('weekly');
+  document.getElementById('reminder-repeat-unit')?.addEventListener('change', (e) => {
+    setReminderRepeatMode(e.target.value === 'month' ? 'monthly' : 'weekly');
   });
-  document.getElementById('repeat-mode-monthly-btn')?.addEventListener('click', () => {
-    setReminderRepeatMode('monthly');
+  document.getElementById('reminder-start-date')?.addEventListener('change', (e) => {
+    const startObj = parseLocalDate(e.target.value);
+    if (startObj) {
+      populateMonthlyDayDropdown(startObj.getDate());
+      const weekNum = Math.min(4, Math.ceil(startObj.getDate() / 7));
+      const wnSel = document.getElementById('monthly-week-num-select');
+      const wdSel = document.getElementById('monthly-weekday-select');
+      if (wnSel) wnSel.value = String(weekNum);
+      if (wdSel) wdSel.value = String(startObj.getDay());
+    }
   });
 
   document.getElementById('reminder-form').addEventListener('submit', handleReminderSubmit);
@@ -553,6 +608,8 @@ function setupEventListeners() {
   document.getElementById('person-photo-input').addEventListener('change', handlePersonPhotoInputChange);
   document.getElementById('person-form').addEventListener('submit', handlePersonSubmit);
   document.getElementById('close-person-modal').addEventListener('click', () => {
+    isPersonDetailEditing = false;
+    personEditDraft = null;
     document.getElementById('person-details-modal').classList.add('hidden');
   });
 
@@ -615,10 +672,21 @@ function setupEventListeners() {
   setupAllStandardDropdowns();
 }
 
+function populateMonthlyDayDropdown(selectedDay = 1) {
+  const sel = document.getElementById('monthly-day-select');
+  if (!sel) return;
+  const currentVal = selectedDay || parseInt(sel.value, 10) || 1;
+  let opts = '';
+  for (let d = 1; d <= 31; d++) {
+    opts += `<option value="${d}" ${d === currentVal ? 'selected' : ''}>Day ${d}</option>`;
+  }
+  sel.innerHTML = opts;
+}
+
 function setReminderRepeatMode(mode) {
   const isMonthly = mode === 'monthly';
-  document.getElementById('repeat-mode-weekly-btn')?.classList.toggle('active', !isMonthly);
-  document.getElementById('repeat-mode-monthly-btn')?.classList.toggle('active', isMonthly);
+  const unitSel = document.getElementById('reminder-repeat-unit');
+  if (unitSel) unitSel.value = isMonthly ? 'month' : 'week';
   document.getElementById('weekly-repeat-panel')?.classList.toggle('hidden', isMonthly);
   document.getElementById('monthly-repeat-panel')?.classList.toggle('hidden', !isMonthly);
 }
@@ -1013,6 +1081,18 @@ function renderAgendaList(containerId, items, mode = 'tasksEvents') {
 }
 
 // --- TASKS TAB ---
+function resetTaskForm() {
+  document.getElementById('task-modal-heading').textContent = 'New Task';
+  document.getElementById('task-form').reset();
+  document.getElementById('task-id').value = '';
+  document.getElementById('task-assigned').value = '';
+  document.getElementById('task-assigned-search').value = '';
+  const defaultProj = currentProject !== 'All' ? currentProject : (customProjects[0] || 'Default Tasks');
+  setDropdownValue('task-project-search', 'task-project', defaultProj);
+  document.getElementById('task-deadline-type').value = 'date';
+  updateTaskDeadlineInput();
+}
+
 async function renderTasks() {
   const tasks = await getAll('tasks');
   const people = await getAll('people');
@@ -1033,6 +1113,11 @@ async function renderTasks() {
   const filteredTasks = currentProject === 'All' ? tasks : tasks.filter(t => t.project === currentProject);
   const tasksList = document.getElementById('tasks-list');
   tasksList.innerHTML = '';
+
+  if (!filteredTasks.length) {
+    tasksList.innerHTML = '<div class="text-muted" style="font-size:13px; padding:4px 0;">No tasks scheduled. Tap "+ New Task" to add one.</div>';
+    return;
+  }
 
   filteredTasks.forEach(t => {
     const person = people.find(p => p.id == t.assigned);
@@ -1089,23 +1174,26 @@ async function handleTaskSubmit(e) {
     customProjects.push(projectVal);
   }
 
+  let existingCompleted = false;
+  if (id) {
+    const allTasks = await getAll('tasks');
+    const found = allTasks.find(t => t.id == parseInt(id, 10));
+    if (found) existingCompleted = Boolean(found.completed);
+  }
+
   const task = {
     title: document.getElementById('task-title').value,
     assigned: document.getElementById('task-assigned').value,
     project: projectVal,
     deadlineType: deadlineType || inferDeadlineType(deadlineVal),
     deadline: deadlineVal,
-    completed: false
+    completed: existingCompleted
   };
   if (id) task.id = parseInt(id, 10);
 
   await saveItem('tasks', task);
-  document.getElementById('task-form').reset();
-  document.getElementById('task-id').value = '';
-  document.getElementById('task-assigned').value = '';
-  document.getElementById('task-assigned-search').value = '';
-  setDropdownValue('task-project-search', 'task-project', projectVal || 'Default Tasks');
-  updateTaskDeadlineInput();
+  resetTaskForm();
+  document.getElementById('task-modal')?.classList.add('hidden');
   renderTasks();
   renderHome();
 }
@@ -1134,6 +1222,16 @@ function addProjectPrompt(prefill = '') {
 }
 
 // --- EVENTS TAB ---
+function resetEventForm() {
+  document.getElementById('event-modal-heading').textContent = 'New Event';
+  document.getElementById('event-form').reset();
+  selectedEventPersons = [];
+  renderEventPersonTags();
+  document.getElementById('event-id').value = '';
+  const defaultType = currentEventTypeFilter !== 'All' ? currentEventTypeFilter : (customEventTypes[0] || 'Birthday');
+  setDropdownValue('event-type-search', 'event-type', defaultType);
+}
+
 function getTargetQuarterDate(baseDate, quarterOffset = 0) {
   const d = parseLocalDate(baseDate);
   const currentQ = Math.floor(d.getMonth() / 3);
@@ -1263,11 +1361,8 @@ async function handleEventSubmit(e) {
   };
   if (id) eventObj.id = parseInt(id, 10);
   await saveItem('events', eventObj);
-  document.getElementById('event-form').reset();
-  selectedEventPersons = [];
-  renderEventPersonTags();
-  document.getElementById('event-id').value = '';
-  setDropdownValue('event-type-search', 'event-type', eventTypeVal || 'Birthday');
+  resetEventForm();
+  document.getElementById('event-modal')?.classList.add('hidden');
   renderEvents();
   renderHome();
 }
@@ -1295,6 +1390,53 @@ function isEventInQuarter(ev, targetDate) {
 }
 
 // --- REMINDERS TAB ---
+function getNthWeekdayOfMonth(year, month, weekNum, targetWeekday) {
+  if (weekNum === -1) {
+    const lastDay = new Date(year, month + 1, 0);
+    const diff = (lastDay.getDay() - targetWeekday + 7) % 7;
+    return new Date(year, month, lastDay.getDate() - diff);
+  }
+  const firstDay = new Date(year, month, 1);
+  const firstDiff = (targetWeekday - firstDay.getDay() + 7) % 7;
+  const dayOfMonth = 1 + firstDiff + (weekNum - 1) * 7;
+  const lastDateOfMonth = new Date(year, month + 1, 0).getDate();
+  if (dayOfMonth > lastDateOfMonth) return null;
+  return new Date(year, month, dayOfMonth);
+}
+
+function resetReminderForm() {
+  document.getElementById('reminder-modal-heading').textContent = 'New Reminder';
+  document.getElementById('reminder-form').reset();
+  document.getElementById('reminder-id').value = '';
+  const todayObj = getTodayLocal();
+  const startInput = document.getElementById('reminder-start-date');
+  if (startInput) startInput.value = toIsoDateStr(todayObj);
+  if (document.getElementById('reminder-end-date')) {
+    document.getElementById('reminder-end-date').value = DEFAULT_REMINDER_END_DATE;
+  }
+  if (document.getElementById('reminder-repeats-toggle')) {
+    document.getElementById('reminder-repeats-toggle').checked = true;
+    document.getElementById('reminder-repeat-options')?.classList.remove('hidden');
+  }
+  if (document.getElementById('reminder-repeat-interval')) {
+    document.getElementById('reminder-repeat-interval').value = 1;
+  }
+  setReminderRepeatMode('weekly');
+  populateMonthlyDayDropdown(todayObj.getDate());
+  if (document.getElementById('monthly-pattern-day')) {
+    document.getElementById('monthly-pattern-day').checked = true;
+  }
+  const defaultWeekNum = Math.min(4, Math.ceil(todayObj.getDate() / 7));
+  if (document.getElementById('monthly-week-num-select')) {
+    document.getElementById('monthly-week-num-select').value = String(defaultWeekNum);
+  }
+  if (document.getElementById('monthly-weekday-select')) {
+    document.getElementById('monthly-weekday-select').value = String(todayObj.getDay());
+  }
+  document.querySelectorAll('.day-chip').forEach(c => c.classList.remove('selected'));
+  setDropdownValue('reminder-aspect-search', 'reminder-aspect', currentAspect || customAspects[0] || 'Daily');
+}
+
 function generateReminderOccurrences(reminder) {
   const occurrences = [];
   const start = parseLocalDate(reminder.startDate);
@@ -1323,27 +1465,36 @@ function generateReminderOccurrences(reminder) {
   const repeatMode = reminder.repeatMode || 'weekly';
 
   if (repeatMode === 'monthly') {
-    const monthsInterval = Math.max(1, parseInt(reminder.monthsInterval, 10) || 1);
-    const everyMonth = reminder.everyMonth !== undefined ? Boolean(reminder.everyMonth) : true;
-    const effectiveInterval = everyMonth ? 1 : monthsInterval;
-    const targetDayOfMonth = start.getDate();
+    const monthsInterval = Math.max(1, parseInt(reminder.monthsInterval || reminder.repeatInterval, 10) || 1);
+    const monthlyPattern = reminder.monthlyPattern || 'dayOfMonth';
+    const targetDayOfMonth = Math.min(31, Math.max(1, parseInt(reminder.monthlyDayOfMonth, 10) || start.getDate()));
+    const targetWeekNum = parseInt(reminder.monthlyWeekNum, 10) || 1;
+    const targetWeekday = parseInt(reminder.monthlyWeekday, 10);
 
     let year = start.getFullYear();
     let month = start.getMonth();
     let monthIndex = 0;
 
     while (true) {
-      if (monthIndex % effectiveInterval === 0) {
-        const lastDayInMonth = new Date(year, month + 1, 0).getDate();
-        const dayToUse = Math.min(targetDayOfMonth, lastDayInMonth);
-        const occDate = new Date(year, month, dayToUse);
-        if (occDate > end) break;
-        if (occDate >= start) {
-          const dateStr = toIsoDateStr(occDate);
-          occurrences.push({
-            date: dateStr,
-            completed: existingMap.has(dateStr) ? existingMap.get(dateStr) : false
-          });
+      if (monthIndex % monthsInterval === 0) {
+        let occDate = null;
+        if (monthlyPattern === 'nthWeekday' && !Number.isNaN(targetWeekday)) {
+          occDate = getNthWeekdayOfMonth(year, month, targetWeekNum, targetWeekday);
+        } else {
+          const lastDayInMonth = new Date(year, month + 1, 0).getDate();
+          const dayToUse = Math.min(targetDayOfMonth, lastDayInMonth);
+          occDate = new Date(year, month, dayToUse);
+        }
+
+        if (occDate) {
+          if (occDate > end) break;
+          if (occDate >= start) {
+            const dateStr = toIsoDateStr(occDate);
+            occurrences.push({
+              date: dateStr,
+              completed: existingMap.has(dateStr) ? existingMap.get(dateStr) : false
+            });
+          }
         }
       }
       month += 1;
@@ -1358,7 +1509,7 @@ function generateReminderOccurrences(reminder) {
     return occurrences;
   }
 
-  const interval = Math.max(1, parseInt(reminder.weeksInterval, 10) || 1);
+  const interval = Math.max(1, parseInt(reminder.weeksInterval || reminder.repeatInterval, 10) || 1);
   const selectedDays = Array.isArray(reminder.days) ? reminder.days : [];
 
   const cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate());
@@ -1441,8 +1592,12 @@ async function duplicateReminderItem(reminder) {
     routine: Boolean(reminder.routine),
     repeats: reminder.repeats !== undefined ? Boolean(reminder.repeats) : true,
     repeatMode: reminder.repeatMode || 'weekly',
-    everyMonth: reminder.everyMonth !== undefined ? Boolean(reminder.everyMonth) : true,
+    repeatInterval: reminder.repeatInterval || reminder.weeksInterval || 1,
     monthsInterval: reminder.monthsInterval || 1,
+    monthlyPattern: reminder.monthlyPattern || 'dayOfMonth',
+    monthlyDayOfMonth: reminder.monthlyDayOfMonth || (parseLocalDate(reminder.startDate)?.getDate() || 1),
+    monthlyWeekNum: reminder.monthlyWeekNum || 1,
+    monthlyWeekday: reminder.monthlyWeekday !== undefined ? reminder.monthlyWeekday : 0,
     aspect: reminder.aspect || 'Daily',
     weeksInterval: reminder.weeksInterval || 1,
     days: Array.isArray(reminder.days) ? [...reminder.days] : [],
@@ -1617,10 +1772,16 @@ async function handleReminderSubmit(e) {
   const selectedDays = Array.from(document.querySelectorAll('.day-chip.selected')).map(chip => parseInt(chip.dataset.day, 10));
   const isRoutine = Boolean(document.getElementById('reminder-routine')?.checked);
   const repeatsEnabled = Boolean(document.getElementById('reminder-repeats-toggle')?.checked);
-  const isMonthlyActive = !document.getElementById('monthly-repeat-panel')?.classList.contains('hidden');
-  const repeatMode = isMonthlyActive ? 'monthly' : 'weekly';
-  const everyMonth = Boolean(document.getElementById('reminder-every-month-check')?.checked);
-  const monthsInterval = parseInt(document.getElementById('reminder-months-interval')?.value, 10) || 1;
+  const unitVal = document.getElementById('reminder-repeat-unit')?.value || 'week';
+  const repeatMode = unitVal === 'month' ? 'monthly' : 'weekly';
+  const repeatInterval = Math.max(1, parseInt(document.getElementById('reminder-repeat-interval')?.value, 10) || 1);
+
+  const monthlyPatternRadio = document.querySelector('input[name="monthly-pattern-type"]:checked');
+  const monthlyPattern = monthlyPatternRadio ? monthlyPatternRadio.value : 'dayOfMonth';
+  const monthlyDayOfMonth = parseInt(document.getElementById('monthly-day-select')?.value, 10) || 1;
+  const monthlyWeekNum = parseInt(document.getElementById('monthly-week-num-select')?.value, 10) || 1;
+  const monthlyWeekday = parseInt(document.getElementById('monthly-weekday-select')?.value, 10) || 0;
+
   const aspectVal = document.getElementById('reminder-aspect').value || document.getElementById('reminder-aspect-search').value || 'Daily';
 
   if (aspectVal && !customAspects.includes(aspectVal)) {
@@ -1641,10 +1802,14 @@ async function handleReminderSubmit(e) {
     routine: isRoutine,
     repeats: repeatsEnabled,
     repeatMode,
-    everyMonth,
-    monthsInterval,
+    repeatInterval,
+    monthsInterval: repeatMode === 'monthly' ? repeatInterval : 1,
+    weeksInterval: repeatMode === 'weekly' ? repeatInterval : 1,
+    monthlyPattern,
+    monthlyDayOfMonth,
+    monthlyWeekNum,
+    monthlyWeekday,
     aspect: aspectVal,
-    weeksInterval: parseInt(document.getElementById('reminder-weeks-interval').value, 10) || 1,
     days: selectedDays,
     occurrences: existingOccurrences
   };
@@ -1653,21 +1818,8 @@ async function handleReminderSubmit(e) {
   if (id) reminder.id = parseInt(id, 10);
   await saveItem('reminders', reminder);
   expandedReminderAspect = reminder.aspect;
-  document.getElementById('reminder-form').reset();
-  if (document.getElementById('reminder-end-date')) {
-    document.getElementById('reminder-end-date').value = DEFAULT_REMINDER_END_DATE;
-  }
-  if (document.getElementById('reminder-repeats-toggle')) {
-    document.getElementById('reminder-repeats-toggle').checked = true;
-    document.getElementById('reminder-repeat-options')?.classList.remove('hidden');
-  }
-  setReminderRepeatMode('weekly');
-  if (document.getElementById('reminder-every-month-check')) {
-    document.getElementById('reminder-every-month-check').checked = true;
-  }
-  document.querySelectorAll('.day-chip').forEach(c => c.classList.remove('selected'));
-  document.getElementById('reminder-id').value = '';
-  setDropdownValue('reminder-aspect-search', 'reminder-aspect', aspectVal);
+  resetReminderForm();
+  document.getElementById('reminder-modal')?.classList.add('hidden');
   renderReminders();
   renderHome();
 }
@@ -1863,7 +2015,11 @@ async function renderPeople() {
 
     item.appendChild(header);
     item.appendChild(rightCol);
-    item.addEventListener('click', () => showPersonDetails(p, people, tasks, events));
+    item.addEventListener('click', () => {
+      isPersonDetailEditing = false;
+      personEditDraft = null;
+      showPersonDetails(p, people, tasks, events);
+    });
     addLongPressHandler(item, () => openActionModal('people', p));
     peopleList.appendChild(item);
   });
@@ -1882,20 +2038,86 @@ function addDynamicField(containerId, name, value = '') {
   container.appendChild(row);
 }
 
+// Searchable relationship person picker row (used in Add Person Modal and Direct-In-Box Edit)
+function createSearchableRelationshipRowHtml({ targetId = '', targetName = '', relName = '', rowIndex = 0, mode = 'modal' }) {
+  const uid = `${mode}-rel-${rowIndex}-${Math.random().toString(36).slice(2, 6)}`;
+  return `
+    <div class="dynamic-row rel-dynamic-row" data-rel-uid="${uid}">
+      <div class="searchable-select-container" style="flex:1;">
+        <input
+          type="text"
+          class="rel-person-search-input"
+          id="${uid}-search"
+          value="${escapeHtml(targetName)}"
+          placeholder="Search person..."
+          autocomplete="off"
+          onfocus="renderRelPersonDropdown('${uid}')"
+          oninput="renderRelPersonDropdown('${uid}')"
+        >
+        <input type="hidden" class="rel-target-hidden" name="rel-target" id="${uid}-hidden" value="${escapeHtml(targetId)}">
+        <div id="${uid}-results" class="search-results-dropdown hidden"></div>
+      </div>
+      <input type="text" class="rel-name-input" name="rel-name" value="${escapeHtml(relName)}" placeholder="Relationship (e.g. Spouse)" style="flex:1;">
+      <button type="button" class="btn-sm" onclick="this.closest('.rel-dynamic-row').remove()">X</button>
+    </div>
+  `;
+}
+
+function renderRelPersonDropdown(uid) {
+  const searchEl = document.getElementById(`${uid}-search`);
+  const hiddenEl = document.getElementById(`${uid}-hidden`);
+  const resultsEl = document.getElementById(`${uid}-results`);
+  if (!searchEl || !hiddenEl || !resultsEl) return;
+
+  const q = searchEl.value.toLowerCase().trim();
+  const people = window.cachedPeople || [];
+  const filtered = people.filter(p =>
+    (p.name || '').toLowerCase().includes(q) ||
+    (p.code || '').toLowerCase().includes(q)
+  );
+
+  if (!filtered.length) {
+    resultsEl.innerHTML = '<div class="search-result-item text-muted">No matching person</div>';
+  } else {
+    resultsEl.innerHTML = filtered.map(p => `
+      <div class="search-result-item ${String(p.id) === String(hiddenEl.value) ? 'selected' : ''}"
+           onclick="selectRelPersonOption('${uid}', '${p.id}', '${escapeJsArg(p.name)}')">
+        ${escapeHtml(p.name)} (${escapeHtml(p.code || '')})
+      </div>
+    `).join('');
+  }
+  resultsEl.classList.remove('hidden');
+}
+
+function selectRelPersonOption(uid, personId, personName) {
+  const searchEl = document.getElementById(`${uid}-search`);
+  const hiddenEl = document.getElementById(`${uid}-hidden`);
+  const resultsEl = document.getElementById(`${uid}-results`);
+  if (searchEl) searchEl.value = personName;
+  if (hiddenEl) hiddenEl.value = personId;
+  if (resultsEl) resultsEl.classList.add('hidden');
+}
+
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.rel-dynamic-row')) {
+    document.querySelectorAll('.rel-dynamic-row .search-results-dropdown').forEach(el => el.classList.add('hidden'));
+  }
+});
+
 function addRelationshipField(targetId = '', relName = '') {
   const container = document.getElementById('relationships-container');
   const people = window.cachedPeople || [];
-  const row = document.createElement('div');
-  row.className = 'dynamic-row';
-  row.innerHTML = `
-    <select name="rel-target">
-      <option value="">Select Person</option>
-      ${people.map(p => `<option value="${p.id}" ${p.id == targetId ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}
-    </select>
-    <input type="text" name="rel-name" value="${escapeHtml(relName)}" placeholder="Relationship (e.g. Spouse)">
-    <button type="button" class="btn-sm" onclick="this.parentElement.remove()">X</button>
-  `;
-  container.appendChild(row);
+  const targetPerson = people.find(p => String(p.id) === String(targetId));
+  const targetName = targetPerson ? targetPerson.name : '';
+  const wrapper = document.createElement('div');
+  wrapper.innerHTML = createSearchableRelationshipRowHtml({
+    targetId,
+    targetName,
+    relName,
+    rowIndex: container.children.length,
+    mode: 'modal'
+  });
+  container.appendChild(wrapper.firstElementChild);
 }
 
 async function handlePersonSubmit(e) {
@@ -1912,15 +2134,16 @@ async function handlePersonSubmit(e) {
     photoData = await readAsDataURL(photoInput.files[0]);
   }
 
-  const phones = Array.from(document.querySelectorAll('input[name="phone"]')).map(i => i.value.trim()).filter(Boolean);
-  const emails = Array.from(document.querySelectorAll('input[name="email"]')).map(i => i.value.trim()).filter(Boolean);
+  const phones = Array.from(document.querySelectorAll('#person-form input[name="phone"]')).map(i => i.value.trim()).filter(Boolean);
+  const emails = Array.from(document.querySelectorAll('#person-form input[name="email"]')).map(i => i.value.trim()).filter(Boolean);
 
-  const relTargets = document.querySelectorAll('select[name="rel-target"]');
-  const relNames = document.querySelectorAll('input[name="rel-name"]');
+  const relRows = document.querySelectorAll('#person-form .rel-dynamic-row');
   const relationships = [];
-  relTargets.forEach((sel, idx) => {
-    if (sel.value) {
-      relationships.push({ targetId: sel.value, relName: relNames[idx].value.trim() || 'Related' });
+  relRows.forEach(row => {
+    const targetId = row.querySelector('.rel-target-hidden')?.value;
+    const relName = row.querySelector('.rel-name-input')?.value.trim();
+    if (targetId) {
+      relationships.push({ targetId, relName: relName || 'Related' });
     }
   });
 
@@ -1985,33 +2208,150 @@ function readAsDataURL(file) {
   });
 }
 
+// --- UNIFIED PERSON VIEW & DIRECT IN-BOX EDIT ---
 function showPersonDetails(p, allPeople, tasks, events) {
   activeDetailPersonId = p.id;
+  window.cachedPeople = allPeople;
   const modal = document.getElementById('person-details-modal');
   const body = document.getElementById('person-details-body');
-  const editor = document.getElementById('person-inline-editor');
-  if (editor) {
-    editor.classList.add('hidden');
-    editor.innerHTML = '';
-  }
 
   const personTasks = tasks.filter(t => t.assigned == p.id);
   const personEvents = events.filter(ev => ev.persons && ev.persons.includes(p.name));
   const notesList = normalizePersonNotes(p);
 
+  if (isPersonDetailEditing) {
+    const draft = personEditDraft || {
+      name: p.name || '',
+      type: p.type || 'General',
+      photo: p.photo || null,
+      phones: Array.isArray(p.phones) ? [...p.phones] : [],
+      emails: Array.isArray(p.emails) ? [...p.emails] : [],
+      relationships: Array.isArray(p.relationships) ? p.relationships.map(r => ({ ...r })) : [],
+      notesList: notesList.map(n => ({ ...n }))
+    };
+    personEditDraft = draft;
+
+    const photoPreviewHtml = draft.photo
+      ? `<img id="direct-edit-photo-img" src="${draft.photo}" style="width:88px;height:88px;border-radius:50%;object-fit:cover;" class="clickable-photo" alt="${escapeHtml(draft.name)}" onclick="openFullPhotoModal('${escapeJsArg(draft.photo)}', '${escapeJsArg(draft.name)}')">`
+      : `<div id="direct-edit-photo-placeholder" style="font-size:40px;">👤</div>`;
+
+    const phonesEditHtml = draft.phones.map((ph, idx) => `
+      <div class="dynamic-row" data-phone-row="${idx}">
+        <input type="text" class="direct-edit-phone-input" value="${escapeHtml(ph)}" placeholder="Phone number...">
+        <button type="button" class="btn-sm" onclick="this.parentElement.remove()">X</button>
+      </div>
+    `).join('');
+
+    const emailsEditHtml = draft.emails.map((em, idx) => `
+      <div class="dynamic-row" data-email-row="${idx}">
+        <input type="text" class="direct-edit-email-input" value="${escapeHtml(em)}" placeholder="Email address...">
+        <button type="button" class="btn-sm" onclick="this.parentElement.remove()">X</button>
+      </div>
+    `).join('');
+
+    const relsEditHtml = draft.relationships.map((r, idx) => {
+      const target = allPeople.find(ap => String(ap.id) === String(r.targetId));
+      return createSearchableRelationshipRowHtml({
+        targetId: r.targetId || '',
+        targetName: target ? target.name : '',
+        relName: r.relName || '',
+        rowIndex: idx,
+        mode: 'direct'
+      });
+    }).join('');
+
+    const notesEditHtml = draft.notesList.map((n, idx) => `
+      <div class="dynamic-row" data-note-row="${idx}">
+        <input type="text" class="direct-edit-note-input" value="${escapeHtml(n.text)}" placeholder="Note...">
+        <button type="button" class="btn-sm" onclick="this.parentElement.remove()">X</button>
+      </div>
+    `).join('');
+
+    body.innerHTML = `
+      <div style="text-align:center; margin-bottom:14px;">
+        <div id="direct-edit-photo-wrap">${photoPreviewHtml}</div>
+        <div style="margin-top:8px;">
+          <label class="btn-sm" style="display:inline-block; cursor:pointer;">
+            Change Photo
+            <input type="file" id="direct-edit-photo-input" accept="image/*" class="hidden" onchange="handleDirectPersonPhotoChange(event)">
+          </label>
+        </div>
+        <div style="margin-top:10px;">
+          <input type="text" id="direct-edit-name" value="${escapeHtml(draft.name)}" placeholder="Full Name" style="text-align:center; font-weight:700; font-size:16px;">
+        </div>
+        <div style="margin-top:6px;">
+          <input type="text" id="direct-edit-type" list="direct-person-types-datalist" value="${escapeHtml(draft.type)}" placeholder="Type (e.g. Family, Friends)" style="text-align:center; font-size:12px;">
+          <datalist id="direct-person-types-datalist">
+            ${customPersonTypes.map(t => `<option value="${escapeHtml(t)}"></option>`).join('')}
+          </datalist>
+        </div>
+      </div>
+
+      <div class="person-box-section">
+        <div class="person-notes-header">
+          <h4>Phone Numbers</h4>
+          <button type="button" class="plus-mini-btn" onclick="addDirectEditPhoneRow()">+</button>
+        </div>
+        <div id="direct-edit-phones-list">${phonesEditHtml}</div>
+      </div>
+
+      <div class="person-box-section">
+        <div class="person-notes-header">
+          <h4>Email Addresses</h4>
+          <button type="button" class="plus-mini-btn" onclick="addDirectEditEmailRow()">+</button>
+        </div>
+        <div id="direct-edit-emails-list">${emailsEditHtml}</div>
+      </div>
+
+      <div class="person-box-section">
+        <div class="person-notes-header">
+          <h4>Relationships</h4>
+          <button type="button" class="plus-mini-btn" onclick="addDirectEditRelationshipRow()">+</button>
+        </div>
+        <div id="direct-edit-rels-list">${relsEditHtml}</div>
+      </div>
+
+      <div class="person-box-section">
+        <h4>Associated Tasks</h4>
+        ${personTasks.length ? personTasks.map(t => `<p>• ${escapeHtml(t.title)} (${escapeHtml(t.deadline)})</p>`).join('') : '<p class="text-muted">None</p>'}
+      </div>
+
+      <div class="person-box-section">
+        <h4>Associated Events</h4>
+        ${personEvents.length ? personEvents.map(ev => `<p>• ${escapeHtml(ev.type)} (${escapeHtml(ev.date)})</p>`).join('') : '<p class="text-muted">None</p>'}
+      </div>
+
+      <div class="person-box-section">
+        <div class="person-notes-header">
+          <h4>Notes</h4>
+          <button type="button" class="plus-mini-btn" onclick="addDirectEditNoteRow()">+</button>
+        </div>
+        <div id="direct-edit-notes-list">${notesEditHtml}</div>
+      </div>
+
+      <div style="margin-top:16px; display:flex; gap:8px;">
+        <button type="button" class="btn btn-mint" onclick="saveDirectPersonChanges(${p.id})">Save Changes</button>
+        <button type="button" class="btn btn-secondary" onclick="cancelDirectPersonEdit(${p.id})">Cancel</button>
+      </div>
+    `;
+    modal.classList.remove('hidden');
+    return;
+  }
+
+  // View Mode (same structured boxes as Edit Mode)
   const relHtml = (p.relationships && p.relationships.length)
     ? p.relationships.map(r => {
-        const target = allPeople.find(ap => ap.id == r.targetId);
-        return target ? `<p>• ${escapeHtml(r.relName)}: <span class="rel-link" onclick="openLinkedPerson(${target.id})">${escapeHtml(target.name)}</span></p>` : '';
+        const target = allPeople.find(ap => String(ap.id) === String(r.targetId));
+        return target ? `<div class="person-note-item">• ${escapeHtml(r.relName)}: <span class="rel-link" onclick="openLinkedPerson(${target.id})">${escapeHtml(target.name)}</span></div>` : '';
       }).join('') || '<p class="text-muted">None</p>'
     : '<p class="text-muted">None</p>';
 
   const phonesHtml = (p.phones && p.phones.length)
-    ? p.phones.map(ph => `<p>• <a href="tel:${encodeURIComponent(String(ph).replace(/[^+\d]/g, ''))}" class="contact-link">${escapeHtml(ph)}</a></p>`).join('')
+    ? p.phones.map(ph => `<div class="person-note-item">• <a href="tel:${encodeURIComponent(String(ph).replace(/[^+\d]/g, ''))}" class="contact-link">${escapeHtml(ph)}</a></div>`).join('')
     : '<p class="text-muted">None</p>';
 
   const emailsHtml = (p.emails && p.emails.length)
-    ? p.emails.map(em => `<p>• <a href="mailto:${encodeURIComponent(String(em).trim())}" class="contact-link">${escapeHtml(em)}</a></p>`).join('')
+    ? p.emails.map(em => `<div class="person-note-item">• <a href="mailto:${encodeURIComponent(String(em).trim())}" class="contact-link">${escapeHtml(em)}</a></div>`).join('')
     : '<p class="text-muted">None</p>';
 
   const photoHtml = p.photo
@@ -2023,41 +2363,205 @@ function showPersonDetails(p, allPeople, tasks, events) {
     : '<p class="text-muted">No notes added.</p>';
 
   body.innerHTML = `
-    <div style="text-align:center; margin-bottom:12px;">
+    <div style="text-align:center; margin-bottom:14px;">
       ${photoHtml}
-      <h2>${escapeHtml(p.name)} (${escapeHtml(p.code)})</h2>
+      <h2 style="margin-top:6px;">${escapeHtml(p.name)} (${escapeHtml(p.code)})</h2>
       <p class="text-muted" style="font-size:12px;">Type: ${escapeHtml(p.type || 'General')}</p>
     </div>
-    <h4>Phone Numbers</h4>
-    ${phonesHtml}
-    <h4 style="margin-top:8px;">Email Addresses</h4>
-    ${emailsHtml}
-    <h4 style="margin-top:8px;">Relationships</h4>
-    ${relHtml}
-    <h4 style="margin-top:8px;">Associated Tasks</h4>
-    ${personTasks.length ? personTasks.map(t => `<p>• ${escapeHtml(t.title)} (${escapeHtml(t.deadline)})</p>`).join('') : '<p class="text-muted">None</p>'}
-    <h4 style="margin-top:8px;">Associated Events</h4>
-    ${personEvents.length ? personEvents.map(ev => `<p>• ${escapeHtml(ev.type)} (${escapeHtml(ev.date)})</p>`).join('') : '<p class="text-muted">None</p>'}
 
-    <div class="person-notes-header">
-      <h4>Notes</h4>
-      <button type="button" class="plus-mini-btn" title="Add note" aria-label="Add note" onclick="openPersonAddNoteInput(${p.id})">+</button>
+    <div class="person-box-section">
+      <h4>Phone Numbers</h4>
+      ${phonesHtml}
     </div>
-    <div id="person-add-note-box" class="hidden" style="margin-bottom:8px;">
-      <textarea id="person-new-note-text" rows="2" placeholder="Add another note..."></textarea>
-      <div style="display:flex; gap:8px; margin-top:6px;">
-        <button type="button" class="btn btn-mint btn-sm" onclick="savePersonAdditionalNote(${p.id})">Save Note</button>
-        <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('person-add-note-box').classList.add('hidden')">Cancel</button>
+
+    <div class="person-box-section">
+      <h4>Email Addresses</h4>
+      ${emailsHtml}
+    </div>
+
+    <div class="person-box-section">
+      <h4>Relationships</h4>
+      ${relHtml}
+    </div>
+
+    <div class="person-box-section">
+      <h4>Associated Tasks</h4>
+      ${personTasks.length ? personTasks.map(t => `<p>• ${escapeHtml(t.title)} (${escapeHtml(t.deadline)})</p>`).join('') : '<p class="text-muted">None</p>'}
+    </div>
+
+    <div class="person-box-section">
+      <h4>Associated Events</h4>
+      ${personEvents.length ? personEvents.map(ev => `<p>• ${escapeHtml(ev.type)} (${escapeHtml(ev.date)})</p>`).join('') : '<p class="text-muted">None</p>'}
+    </div>
+
+    <div class="person-box-section">
+      <div class="person-notes-header">
+        <h4>Notes</h4>
+        <button type="button" class="plus-mini-btn" title="Add note" aria-label="Add note" onclick="openPersonAddNoteInput(${p.id})">+</button>
       </div>
+      <div id="person-add-note-box" class="hidden" style="margin-bottom:8px;">
+        <textarea id="person-new-note-text" rows="2" placeholder="Add another note..."></textarea>
+        <div style="display:flex; gap:8px; margin-top:6px;">
+          <button type="button" class="btn btn-mint btn-sm" onclick="savePersonAdditionalNote(${p.id})">Save Note</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('person-add-note-box').classList.add('hidden')">Cancel</button>
+        </div>
+      </div>
+      <div id="person-notes-list-view">${notesItemsHtml}</div>
     </div>
-    <div id="person-notes-list-view">${notesItemsHtml}</div>
 
     <div style="margin-top:16px; display:flex; gap:8px;">
-      <button type="button" class="btn btn-primary" onclick="openInlinePersonEditor(${p.id})">Edit Person</button>
+      <button type="button" class="btn btn-mint" onclick="enterDirectPersonEdit(${p.id})">Edit Person</button>
       <button type="button" class="btn btn-danger" onclick="deletePersonFromDetails(${p.id})">Delete</button>
     </div>
   `;
   modal.classList.remove('hidden');
+}
+
+async function enterDirectPersonEdit(personId) {
+  const [people, tasks, events] = await Promise.all([getAll('people'), getAll('tasks'), getAll('events')]);
+  const p = people.find(item => item.id == personId);
+  if (!p) return;
+  isPersonDetailEditing = true;
+  personEditDraft = {
+    name: p.name || '',
+    type: p.type || 'General',
+    photo: p.photo || null,
+    phones: Array.isArray(p.phones) ? [...p.phones] : [],
+    emails: Array.isArray(p.emails) ? [...p.emails] : [],
+    relationships: Array.isArray(p.relationships) ? p.relationships.map(r => ({ ...r })) : [],
+    notesList: normalizePersonNotes(p)
+  };
+  showPersonDetails(p, people, tasks, events);
+}
+
+async function cancelDirectPersonEdit(personId) {
+  const [people, tasks, events] = await Promise.all([getAll('people'), getAll('tasks'), getAll('events')]);
+  const p = people.find(item => item.id == personId);
+  isPersonDetailEditing = false;
+  personEditDraft = null;
+  if (p) showPersonDetails(p, people, tasks, events);
+}
+
+async function handleDirectPersonPhotoChange(e) {
+  const file = e.target.files && e.target.files[0];
+  if (!file || !personEditDraft) return;
+  const dataUrl = await readAsDataURL(file);
+  personEditDraft.photo = dataUrl;
+  const wrap = document.getElementById('direct-edit-photo-wrap');
+  if (wrap) {
+    wrap.innerHTML = `<img id="direct-edit-photo-img" src="${dataUrl}" style="width:88px;height:88px;border-radius:50%;object-fit:cover;" class="clickable-photo" alt="Photo">`;
+  }
+}
+
+function addDirectEditPhoneRow() {
+  const list = document.getElementById('direct-edit-phones-list');
+  if (!list) return;
+  const row = document.createElement('div');
+  row.className = 'dynamic-row';
+  row.innerHTML = `
+    <input type="text" class="direct-edit-phone-input" value="" placeholder="Phone number...">
+    <button type="button" class="btn-sm" onclick="this.parentElement.remove()">X</button>
+  `;
+  list.appendChild(row);
+  row.querySelector('input')?.focus();
+}
+
+function addDirectEditEmailRow() {
+  const list = document.getElementById('direct-edit-emails-list');
+  if (!list) return;
+  const row = document.createElement('div');
+  row.className = 'dynamic-row';
+  row.innerHTML = `
+    <input type="text" class="direct-edit-email-input" value="" placeholder="Email address...">
+    <button type="button" class="btn-sm" onclick="this.parentElement.remove()">X</button>
+  `;
+  list.appendChild(row);
+  row.querySelector('input')?.focus();
+}
+
+function addDirectEditRelationshipRow() {
+  const list = document.getElementById('direct-edit-rels-list');
+  if (!list) return;
+  const wrapper = document.createElement('div');
+  wrapper.innerHTML = createSearchableRelationshipRowHtml({
+    targetId: '',
+    targetName: '',
+    relName: '',
+    rowIndex: list.children.length,
+    mode: 'direct'
+  });
+  const rowEl = wrapper.firstElementChild;
+  list.appendChild(rowEl);
+  rowEl.querySelector('.rel-person-search-input')?.focus();
+}
+
+function addDirectEditNoteRow() {
+  const list = document.getElementById('direct-edit-notes-list');
+  if (!list) return;
+  const row = document.createElement('div');
+  row.className = 'dynamic-row';
+  row.innerHTML = `
+    <input type="text" class="direct-edit-note-input" value="" placeholder="Note...">
+    <button type="button" class="btn-sm" onclick="this.parentElement.remove()">X</button>
+  `;
+  list.appendChild(row);
+  row.querySelector('input')?.focus();
+}
+
+async function saveDirectPersonChanges(personId) {
+  const [people, tasks, events] = await Promise.all([getAll('people'), getAll('tasks'), getAll('events')]);
+  const person = people.find(item => item.id == personId);
+  if (!person) return;
+
+  const name = document.getElementById('direct-edit-name')?.value.trim();
+  if (!name) return;
+
+  const pType = document.getElementById('direct-edit-type')?.value.trim() || 'General';
+  if (!customPersonTypes.includes(pType)) customPersonTypes.push(pType);
+
+  const phones = Array.from(document.querySelectorAll('#direct-edit-phones-list .direct-edit-phone-input'))
+    .map(inp => inp.value.trim())
+    .filter(Boolean);
+
+  const emails = Array.from(document.querySelectorAll('#direct-edit-emails-list .direct-edit-email-input'))
+    .map(inp => inp.value.trim())
+    .filter(Boolean);
+
+  const relRows = document.querySelectorAll('#direct-edit-rels-list .rel-dynamic-row');
+  const relationships = [];
+  relRows.forEach(row => {
+    const targetId = row.querySelector('.rel-target-hidden')?.value;
+    const relName = row.querySelector('.rel-name-input')?.value.trim();
+    if (targetId) {
+      relationships.push({ targetId, relName: relName || 'Related' });
+    }
+  });
+
+  const notesList = Array.from(document.querySelectorAll('#direct-edit-notes-list .direct-edit-note-input'))
+    .map(inp => inp.value.trim())
+    .filter(Boolean)
+    .map((text, idx) => ({
+      id: `${Date.now()}-${idx}`,
+      text,
+      createdAt: Date.now()
+    }));
+
+  person.name = name;
+  person.type = pType;
+  if (personEditDraft && personEditDraft.photo !== undefined) {
+    person.photo = personEditDraft.photo;
+  }
+  person.phones = phones;
+  person.emails = emails;
+  person.relationships = relationships;
+  person.notesList = notesList;
+  person.notes = notesList.map(n => n.text).join('\n');
+
+  await saveItem('people', person);
+  isPersonDetailEditing = false;
+  personEditDraft = null;
+  renderPeople();
+  showPersonDetails(person, people, tasks, events);
 }
 
 function openPersonAddNoteInput() {
@@ -2090,98 +2594,19 @@ async function savePersonAdditionalNote(personId) {
   showPersonDetails(person, people, tasks, events);
 }
 
-async function openInlinePersonEditor(personId) {
-  const [people, tasks, events] = await Promise.all([getAll('people'), getAll('tasks'), getAll('events')]);
-  const p = people.find(item => item.id == personId);
-  if (!p) return;
-
-  const editor = document.getElementById('person-inline-editor');
-  if (!editor) return;
-
-  const notesJoined = normalizePersonNotes(p).map(n => n.text).join('\n');
-  const phonesVal = Array.isArray(p.phones) ? p.phones.join(', ') : '';
-  const emailsVal = Array.isArray(p.emails) ? p.emails.join(', ') : '';
-
-  editor.innerHTML = `
-    <h4>Edit Person Inline</h4>
-    <div class="form-group" style="margin-top:8px;">
-      <label for="inline-edit-name">Full Name</label>
-      <input type="text" id="inline-edit-name" value="${escapeHtml(p.name)}">
-    </div>
-    <div class="form-group">
-      <label for="inline-edit-type">Type</label>
-      <input type="text" id="inline-edit-type" list="inline-person-types-list" value="${escapeHtml(p.type || 'General')}">
-      <datalist id="inline-person-types-list">
-        ${customPersonTypes.map(t => `<option value="${escapeHtml(t)}"></option>`).join('')}
-      </datalist>
-    </div>
-    <div class="form-group">
-      <label for="inline-edit-phones">Phone Numbers (comma-separated)</label>
-      <input type="text" id="inline-edit-phones" value="${escapeHtml(phonesVal)}">
-    </div>
-    <div class="form-group">
-      <label for="inline-edit-emails">Email Addresses (comma-separated)</label>
-      <input type="text" id="inline-edit-emails" value="${escapeHtml(emailsVal)}">
-    </div>
-    <div class="form-group">
-      <label for="inline-edit-notes">Notes</label>
-      <textarea id="inline-edit-notes" rows="3">${escapeHtml(notesJoined)}</textarea>
-    </div>
-    <div style="display:flex; gap:8px;">
-      <button type="button" class="btn btn-mint btn-sm" onclick="saveInlinePersonEdit(${p.id})">Save Changes</button>
-      <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('person-inline-editor').classList.add('hidden')">Cancel</button>
-    </div>
-  `;
-  editor.classList.remove('hidden');
-  document.getElementById('inline-edit-name')?.focus();
-}
-
-async function saveInlinePersonEdit(personId) {
-  const [people, tasks, events] = await Promise.all([getAll('people'), getAll('tasks'), getAll('events')]);
-  const person = people.find(item => item.id == personId);
-  if (!person) return;
-
-  const name = document.getElementById('inline-edit-name')?.value.trim();
-  if (!name) return;
-  const pType = document.getElementById('inline-edit-type')?.value.trim() || 'General';
-  if (!customPersonTypes.includes(pType)) customPersonTypes.push(pType);
-
-  const phones = (document.getElementById('inline-edit-phones')?.value || '')
-    .split(',')
-    .map(s => s.trim())
-    .filter(Boolean);
-  const emails = (document.getElementById('inline-edit-emails')?.value || '')
-    .split(',')
-    .map(s => s.trim())
-    .filter(Boolean);
-  const rawNotes = document.getElementById('inline-edit-notes')?.value || '';
-  const notesList = rawNotes.split('\n').map(s => s.trim()).filter(Boolean).map((line, i) => ({
-    id: `${Date.now()}-${i}`,
-    text: line,
-    createdAt: Date.now()
-  }));
-
-  person.name = name;
-  person.type = pType;
-  person.phones = phones;
-  person.emails = emails;
-  person.notesList = notesList;
-  person.notes = notesList.map(n => n.text).join('\n');
-
-  await saveItem('people', person);
-  renderPeople();
-  showPersonDetails(person, people, tasks, events);
-}
-
 async function openLinkedPerson(targetId) {
   const [people, tasks, events] = await Promise.all([getAll('people'), getAll('tasks'), getAll('events')]);
   const person = people.find(p => p.id == targetId);
+  isPersonDetailEditing = false;
+  personEditDraft = null;
   if (person) showPersonDetails(person, people, tasks, events);
 }
 
 async function deletePersonFromDetails(id) {
   if (confirm('Delete this person?')) {
     await deleteItem('people', id);
+    isPersonDetailEditing = false;
+    personEditDraft = null;
     document.getElementById('person-details-modal').classList.add('hidden');
     renderPeople();
   }
@@ -2268,8 +2693,9 @@ function handleLongPressEdit() {
   editItem(storeName, item);
 }
 
-function editItem(storeName, item) {
+async function editItem(storeName, item) {
   if (storeName === 'tasks') {
+    document.getElementById('task-modal-heading').textContent = 'Edit Task';
     document.getElementById('task-id').value = item.id;
     document.getElementById('task-title').value = item.title;
     document.getElementById('task-assigned').value = item.assigned || '';
@@ -2281,7 +2707,9 @@ function editItem(storeName, item) {
     document.getElementById('task-deadline-type').value = item.deadlineType || inferDeadlineType(item.deadline);
     updateTaskDeadlineInput();
     document.getElementById('task-deadline-val').value = item.deadline;
+    document.getElementById('task-modal')?.classList.remove('hidden');
   } else if (storeName === 'events') {
+    document.getElementById('event-modal-heading').textContent = 'Edit Event';
     document.getElementById('event-id').value = item.id;
     const evType = item.type || 'Birthday';
     if (!customEventTypes.includes(evType)) customEventTypes.push(evType);
@@ -2289,7 +2717,9 @@ function editItem(storeName, item) {
     document.getElementById('event-date').value = item.date;
     selectedEventPersons = Array.isArray(item.persons) ? [...item.persons] : [];
     renderEventPersonTags();
+    document.getElementById('event-modal')?.classList.remove('hidden');
   } else if (storeName === 'reminders') {
+    document.getElementById('reminder-modal-heading').textContent = 'Edit Reminder';
     document.getElementById('reminder-id').value = item.id;
     document.getElementById('reminder-title').value = item.title;
     document.getElementById('reminder-start-date').value = item.startDate || '';
@@ -2305,50 +2735,44 @@ function editItem(storeName, item) {
       repeatsToggle.checked = repeatsVal;
       document.getElementById('reminder-repeat-options')?.classList.toggle('hidden', !repeatsVal);
     }
-    setReminderRepeatMode(item.repeatMode === 'monthly' ? 'monthly' : 'weekly');
-    if (document.getElementById('reminder-months-interval')) {
-      document.getElementById('reminder-months-interval').value = item.monthsInterval || 1;
+
+    const isMonthly = item.repeatMode === 'monthly';
+    setReminderRepeatMode(isMonthly ? 'monthly' : 'weekly');
+    const intervalVal = isMonthly
+      ? (item.monthsInterval || item.repeatInterval || 1)
+      : (item.weeksInterval || item.repeatInterval || 1);
+    if (document.getElementById('reminder-repeat-interval')) {
+      document.getElementById('reminder-repeat-interval').value = intervalVal;
     }
-    if (document.getElementById('reminder-every-month-check')) {
-      document.getElementById('reminder-every-month-check').checked = item.everyMonth !== undefined ? Boolean(item.everyMonth) : true;
+
+    const startObj = parseLocalDate(item.startDate) || getTodayLocal();
+    const dayOfMonthVal = item.monthlyDayOfMonth || startObj.getDate();
+    populateMonthlyDayDropdown(dayOfMonthVal);
+
+    if (item.monthlyPattern === 'nthWeekday') {
+      const nthRadio = document.getElementById('monthly-pattern-nth');
+      if (nthRadio) nthRadio.checked = true;
+    } else {
+      const dayRadio = document.getElementById('monthly-pattern-day');
+      if (dayRadio) dayRadio.checked = true;
+    }
+    if (document.getElementById('monthly-week-num-select')) {
+      document.getElementById('monthly-week-num-select').value = String(item.monthlyWeekNum || Math.min(4, Math.ceil(startObj.getDate() / 7)));
+    }
+    if (document.getElementById('monthly-weekday-select')) {
+      document.getElementById('monthly-weekday-select').value = String(item.monthlyWeekday !== undefined ? item.monthlyWeekday : startObj.getDay());
     }
 
     const asp = item.aspect || 'Daily';
     if (!customAspects.includes(asp)) customAspects.push(asp);
     setDropdownValue('reminder-aspect-search', 'reminder-aspect', asp);
-    document.getElementById('reminder-weeks-interval').value = item.weeksInterval || 1;
     const activeDays = Array.isArray(item.days) ? item.days : [];
     document.querySelectorAll('.day-chip').forEach(chip => {
       chip.classList.toggle('selected', activeDays.includes(parseInt(chip.dataset.day, 10)));
     });
+    document.getElementById('reminder-modal')?.classList.remove('hidden');
   } else if (storeName === 'people') {
-    document.getElementById('person-form-heading').textContent = 'Edit Person';
-    document.getElementById('add-person-modal')?.classList.remove('hidden');
-    editingPersonPhoto = item.photo || null;
-    document.getElementById('person-id').value = item.id;
-    document.getElementById('person-serial-code').value = item.code;
-    document.getElementById('person-name').value = item.name;
-    const pType = item.type || 'General';
-    if (!customPersonTypes.includes(pType)) customPersonTypes.push(pType);
-    setDropdownValue('person-type-search', 'person-type', pType);
-    document.getElementById('person-notes').value = normalizePersonNotes(item).map(n => n.text).join('\n');
-
-    const preview = document.getElementById('person-photo-preview');
-    preview.innerHTML = item.photo
-      ? `<img src="${item.photo}" alt="Photo preview" onclick="openFullPhotoModal('${escapeJsArg(item.photo)}', '${escapeJsArg(item.name)}')">`
-      : '';
-
-    const pContainer = document.getElementById('phones-container');
-    pContainer.innerHTML = '';
-    if (item.phones) item.phones.forEach(ph => addDynamicField('phones-container', 'phone', ph));
-
-    const eContainer = document.getElementById('emails-container');
-    eContainer.innerHTML = '';
-    if (item.emails) item.emails.forEach(em => addDynamicField('emails-container', 'email', em));
-
-    const rContainer = document.getElementById('relationships-container');
-    rContainer.innerHTML = '';
-    if (item.relationships) item.relationships.forEach(r => addRelationshipField(r.targetId, r.relName));
+    await enterDirectPersonEdit(item.id);
   }
 }
 
@@ -2754,7 +3178,6 @@ async function showDayDetails(dayName, dateStr, allOrDayTasks, events, reminders
   const modeLbl = document.getElementById('day-view-mode-label');
   if (modeLbl) modeLbl.textContent = dayViewShowReminders ? 'Reminders' : 'Tasks & Events';
 
-  // Non-repeating task buckets: Day -> Week -> Month -> Quarter
   const dayOnlyTasks = allTasks.filter(t => isTaskOnDate(t, dateObj));
   const dayOnlyIds = new Set(dayOnlyTasks.map(t => t.id));
 
@@ -2815,7 +3238,6 @@ async function showDayDetails(dayName, dateStr, allOrDayTasks, events, reminders
       : '<p class="text-muted">None</p>';
   }
 
-  // Day Logs always available in both views without a separate "+ Add Log" button
   html += `
     <div class="day-log-box">
       <h4>Day Logs</h4>

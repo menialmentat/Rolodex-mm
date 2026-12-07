@@ -1810,3 +1810,73 @@ hr {
   color: var(--mint-dark);
   font-weight: 700;
 }
+
+/* Repeat Every Row & Monthly Controls */
+.repeat-every-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.repeat-interval-box {
+  width: 64px !important;
+  text-align: center;
+  font-weight: 700;
+  border-radius: 12px !important;
+}
+
+.repeat-unit-select {
+  flex: 1;
+  border-radius: 12px !important;
+}
+
+.monthly-radio-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.monthly-radio-row input[type="radio"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--mint);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.monthly-inline-select {
+  flex: 1;
+  border-radius: 12px !important;
+}
+
+.monthly-nth-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  flex: 1;
+}
+
+/* Unified Person View & Direct-In-Box Edit Sections */
+.person-box-section {
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+
+.person-box-section h4 {
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 6px;
+  color: var(--text-main);
+}
+
+.person-box-section .person-notes-header {
+  margin-top: 0;
+}
+
+.person-box-section .person-notes-header h4 {
+  margin-bottom: 0;
+}
