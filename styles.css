@@ -158,7 +158,6 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-
 .hidden {
   display: none !important;
 }
@@ -300,11 +299,70 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   margin-bottom: 12px;
 }
 
 .card-title-row h2 {
   margin-bottom: 0;
+}
+
+.title-action-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.paperclip-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--border-color);
+  background-color: var(--surface-subtle);
+  color: var(--text-main);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.paperclip-btn:hover {
+  background-color: var(--mint-soft);
+  border-color: var(--mint-border);
+  color: var(--mint-dark);
+}
+
+.csv-file-box {
+  background-color: var(--surface-subtle);
+  border: 1px dashed var(--border-color);
+  border-radius: 14px;
+  padding: 10px 12px;
+}
+
+.reminder-cadence-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  padding: 8px 12px;
+}
+
+.compact-days-select {
+  width: auto !important;
+  min-width: 106px;
+  padding: 6px 10px !important;
+  font-size: 12px !important;
+  font-weight: 600;
+}
+
+.compact-days-select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .subtitle-caption {
@@ -854,6 +912,28 @@ input:focus, select:focus, textarea:focus {
   flex-direction: column;
   align-items: flex-end;
   gap: 6px;
+}
+
+.person-top-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.person-score-pill {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--mint-dark);
+  background-color: var(--mint-soft);
+  border: 1px solid var(--mint-border);
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.person-score-pill:hover {
+  filter: brightness(0.95);
 }
 
 .person-rel-badge {
@@ -1432,6 +1512,7 @@ hr {
   align-items: center;
   gap: 8px;
   cursor: pointer;
+  margin-bottom: 0 !important;
 }
 
 .checkbox-inline input[type="checkbox"] {
@@ -1916,7 +1997,6 @@ hr {
 .person-box-section .person-notes-header h4 {
   margin-bottom: 0;
 }
-
 
 .journal-filter-header-row {
   display: flex;
