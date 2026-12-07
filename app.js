@@ -1,4 +1,4 @@
-// Rolodex PWA - Version 11 Codebase
+// Rolodex PWA - Version 12 Codebase
 const DB_NAME = 'RolodexDB';
 const DB_VERSION = 2;
 const BACKUP_FILENAME = 'rolodex_backup.json';
@@ -404,8 +404,7 @@ function setupEventListeners() {
     }
   });
 
-  document.getElementById('update-from-backup-btn').addEventListener('click', updateDataFromBackup);
-  document.getElementById('fallback-backup-file-input').addEventListener('change', handleFallbackBackupFileSelected);
+  document.getElementById('update-from-backup-btn')?.addEventListener('click', updateDataFromBackup);
 
   const summaryToggle = document.getElementById('home-summary-toggle');
   if (summaryToggle) {
@@ -626,37 +625,28 @@ function setupEventListeners() {
   });
 
   const jDatePicker = document.getElementById('journal-date-picker');
+  const jCalBtn = document.getElementById('journal-calendar-btn');
+  if (jCalBtn && jDatePicker) {
+    jCalBtn.addEventListener('click', () => {
+      if (typeof jDatePicker.showPicker === 'function') {
+        try {
+          jDatePicker.showPicker();
+        } catch (_) {
+          jDatePicker.focus();
+          jDatePicker.click();
+        }
+      } else {
+        jDatePicker.focus();
+        jDatePicker.click();
+      }
+    });
+  }
   if (jDatePicker) {
     jDatePicker.addEventListener('change', (e) => {
       if (e.target.value) {
         journalSelectedDateStr = e.target.value;
         renderJournal();
       }
-    });
-  }
-
-  const jSearchToggle = document.getElementById('journal-search-toggle-btn');
-  if (jSearchToggle) {
-    jSearchToggle.addEventListener('click', () => {
-      const box = document.getElementById('journal-search-box');
-      if (!box) return;
-      box.classList.toggle('hidden');
-      if (!box.classList.contains('hidden')) {
-        document.getElementById('journal-search-input')?.focus();
-      } else {
-        journalSearchQuery = '';
-        const inp = document.getElementById('journal-search-input');
-        if (inp) inp.value = '';
-        renderJournal();
-      }
-    });
-  }
-
-  const jSearchInput = document.getElementById('journal-search-input');
-  if (jSearchInput) {
-    jSearchInput.addEventListener('input', (e) => {
-      journalSearchQuery = e.target.value.trim().toLowerCase();
-      renderJournal();
     });
   }
 
@@ -2939,11 +2929,11 @@ async function runDailyAutoBackupIfNeeded() {
 
 async function updateDataFromBackup() {
   if (!confirm('Update app data from backup? This may overwrite existing records.')) return;
-  const fallbackInput = document.getElementById('fallback-backup-file-input');
-  if (fallbackInput) {
-    fallbackInput.value = '';
-    fallbackInput.click();
-  }
+  const tempInput = document.createElement('input');
+  tempInput.type = 'file';
+  tempInput.accept = '.json';
+  tempInput.addEventListener('change', handleFallbackBackupFileSelected);
+  tempInput.click();
 }
 
 async function handleFallbackBackupFileSelected(e) {
