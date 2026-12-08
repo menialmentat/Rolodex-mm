@@ -1,4 +1,4 @@
-// Rolodex PWA - Version 13 Codebase
+// Rolodex PWA - Version 14 Codebase
 const DB_NAME = 'RolodexDB';
 const DB_VERSION = 2;
 const BACKUP_FILENAME = 'rolodex_backup.json';
@@ -30,8 +30,8 @@ const CSV_TEMPLATES = {
   reminders: {
     label: 'Reminders CSV',
     filename: 'rolodex_reminders_template.csv',
-    headers: ['title', 'aspect', 'startDate', 'endDate', 'routine', 'repeats', 'repeatMode', 'repeatInterval', 'days'],
-    sample: ['Morning Meditation', 'Daily', '2026-12-07', '2051-10-15', 'true', 'true', 'weekly', '1', '1;3;5']
+    headers: ['title', 'aspect', 'startDate', 'endDate', 'mode', 'repeats', 'repeatMode', 'repeatInterval', 'days'],
+    sample: ['Morning Meditation', 'Daily', '2026-12-08', '2051-10-15', 'routine', 'true', 'weekly', '1', '1;3;5']
   },
   people: {
     label: 'People CSV',
@@ -43,7 +43,7 @@ const CSV_TEMPLATES = {
     label: 'Journal CSV',
     filename: 'rolodex_journal_template.csv',
     headers: ['date', 'label', 'text'],
-    sample: ['2026-12-07', 'Reflection', 'Completed quarterly planning and followed up with contacts.']
+    sample: ['2026-12-08', 'Reflection', 'Completed quarterly planning and followed up with contacts.']
   }
 };
 
@@ -105,6 +105,14 @@ function toIsoDateStr(dateObj) {
 function getTodayLocal() {
   const now = new Date();
   return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+}
+
+function diffDaysLocal(dateA, dateB) {
+  const a = parseLocalDate(dateA);
+  const b = parseLocalDate(dateB);
+  const utcA = Date.UTC(a.getFullYear(), a.getMonth(), a.getDate());
+  const utcB = Date.UTC(b.getFullYear(), b.getMonth(), b.getDate());
+  return Math.round((utcA - utcB) / 86400000);
 }
 
 function getDayNameFromDate(dateObj) {
@@ -353,6 +361,103 @@ function deleteItem(storeName, id) {
   });
 }
 
+// --- REMINDER MODE & ALERT HELPERS ---
+function getReminderMode(reminder) {
+  if (!reminder) return 'reminder';
+  if (reminder.mode === 'routine' || reminder.mode === 'reminder' || reminder.mode === 'alert') {
+    return reminder.mode;
+  }
+  if (reminder.routine) return 'routine';
+  if (reminder.linkedPersonId) return 'alert';
+  return 'reminder';
+}
+
+function getReminderCycleDays(reminder) {
+  const repeatsEnabled = reminder.repeats !== undefined ? Boolean(reminder.repeats) : true;
+  if (!repeatsEnabled) return 1;
+  const repeatMode = reminder.repeatMode || 'weekly';
+  if (repeatMode === 'intervalDays') {
+    return Math.max(1, parseInt(reminder.intervalDays || reminder.repeatInterval, 10) || 1);
+  }
+  if (repeatMode === 'monthly') {
+    const mInt = Math.max(1, parseInt(reminder.monthsInterval || reminder.repeatInterval, 10) || 1);
+    return mInt * 30;
+  }
+  const wInt = Math.max(1, parseInt(reminder.weeksInterval || reminder.repeatInterval, 10) || 1);
+  const selectedDays = Array.isArray(reminder.days) ? reminder.days : [];
+  if (selectedDays.length > 0 && wInt === 1) {
+    return Math.max(1, Math.round(7 / selectedDays.length));
+  }
+  return wInt * 7;
+}
+
+/**
+ * Evaluates whether an 'alert' mode reminder should surface on Today.
+ * Rules:
+ * - Shows up ONLY under Today (never Week/Month/Quarter).
+ * - Shows up starting 10% of cycle days before the next uncompleted target date
+ *   (e.g., 30 days -> at least 3 days before target date), and stays visible if overdue.
+ * - Tracks days since last completion (or start date if never completed).
+ * - When marked completed on Today, marks completion on Today (instead of the next target date)
+ *   and re-anchors the next target date to Today + cycleDays so it disappears until the next lead window.
+ */
+function getAlertStatusForToday(reminder, todayObj = getTodayLocal()) {
+  const today = parseLocalDate(todayObj);
+  const todayStr = toIsoDateStr(today);
+  const start = parseLocalDate(reminder.startDate) || today;
+  const end = parseLocalDate(reminder.endDate || DEFAULT_REMINDER_END_DATE);
+  if (today < start || (end && today > end)) return null;
+
+  const occs = getReminderOccurrenceDates(reminder);
+  const completedOccs = occs
+    .filter(o => Boolean(o.completed) && o.date <= todayStr)
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  const lastCompletedOcc = completedOccs.length ? completedOccs[completedOccs.length - 1] : null;
+  const completedToday = Boolean(lastCompletedOcc && lastCompletedOcc.date === todayStr);
+
+  // Days since last completed date (or since startDate if never completed)
+  const referencePastDate = lastCompletedOcc ? parseLocalDate(lastCompletedOcc.date) : start;
+  const daysSince = Math.max(0, diffDaysLocal(today, referencePastDate));
+
+  // If completed today, still show under Today as checked so user can see/undo it today
+  if (completedToday) {
+    return {
+      visible: true,
+      completedToday: true,
+      daysSince,
+      targetDate: todayStr,
+      daysUntilTarget: 0
+    };
+  }
+
+  // Find next uncompleted scheduled occurrence >= referencePastDate
+  const upcomingUncompleted = occs
+    .filter(o => !o.completed && o.date >= toIsoDateStr(referencePastDate))
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  const nextTargetStr = upcomingUncompleted.length ? upcomingUncompleted[0].date : null;
+  if (!nextTargetStr) return null;
+
+  const nextTargetDate = parseLocalDate(nextTargetStr);
+  const cycleDays = getReminderCycleDays(reminder);
+  const leadDays = Math.max(1, Math.ceil(cycleDays * 0.10));
+  const daysUntilTarget = diffDaysLocal(nextTargetDate, today);
+
+  // Show if within the 10% lead window before target date, or on/past target date (overdue)
+  if (daysUntilTarget <= leadDays) {
+    return {
+      visible: true,
+      completedToday: false,
+      daysSince,
+      targetDate: nextTargetStr,
+      daysUntilTarget
+    };
+  }
+
+  return null;
+}
+
 // --- PERSON REMINDER GENERATION & SYNC ---
 function generateEveryNDaysOccurrences(startDateStr, intervalDays, endDateStr = DEFAULT_REMINDER_END_DATE, preservedPastMap = new Map()) {
   const occurrences = [];
@@ -405,10 +510,14 @@ async function syncPersonReminder(person) {
   const remTitle = `Connect with ${person.name}`;
 
   if (!existingRem) {
+    // First target date is today + intervalDays (alert shows 10% of intervalDays before target)
+    const firstTarget = new Date(today.getFullYear(), today.getMonth(), today.getDate() + intervalDays);
+    const firstTargetStr = toIsoDateStr(firstTarget);
     const newRem = {
       title: remTitle,
       startDate: todayStr,
       endDate: DEFAULT_REMINDER_END_DATE,
+      mode: 'alert',
       routine: false,
       repeats: true,
       repeatMode: 'intervalDays',
@@ -417,19 +526,20 @@ async function syncPersonReminder(person) {
       aspect: 'People',
       linkedPersonId: person.id,
       days: [],
-      occurrences: generateEveryNDaysOccurrences(todayStr, intervalDays, DEFAULT_REMINDER_END_DATE)
+      occurrences: generateEveryNDaysOccurrences(firstTargetStr, intervalDays, DEFAULT_REMINDER_END_DATE)
     };
     await saveItem('reminders', newRem);
     return;
   }
 
-  // Delete future instances from old cadence (>= today) while retaining past history (< today)
   const oldOccs = getReminderOccurrenceDates(existingRem);
-  const pastOccs = oldOccs.filter(occ => occ.date < todayStr);
-  const futureOccs = generateEveryNDaysOccurrences(todayStr, intervalDays, DEFAULT_REMINDER_END_DATE);
+  const pastOccs = oldOccs.filter(occ => occ.date < todayStr || (occ.date === todayStr && occ.completed));
+  const nextStart = new Date(today.getFullYear(), today.getMonth(), today.getDate() + intervalDays);
+  const futureOccs = generateEveryNDaysOccurrences(toIsoDateStr(nextStart), intervalDays, DEFAULT_REMINDER_END_DATE);
 
   existingRem.title = remTitle;
   existingRem.aspect = 'People';
+  existingRem.mode = 'alert';
   existingRem.routine = false;
   existingRem.repeats = true;
   existingRem.repeatMode = 'intervalDays';
@@ -440,6 +550,99 @@ async function syncPersonReminder(person) {
   existingRem.occurrences = [...pastOccs, ...futureOccs];
 
   await saveItem('reminders', existingRem);
+}
+
+// --- BIDIRECTIONAL RELATIONSHIP SYNC ---
+function getInverseRelationshipLabel(relName, sourcePerson, targetPerson) {
+  const raw = String(relName || '').trim();
+  const lower = raw.toLowerCase();
+  const directPairs = {
+    'spouse': 'Spouse',
+    'husband': 'Wife',
+    'wife': 'Husband',
+    'partner': 'Partner',
+    'father': 'Child',
+    'mother': 'Child',
+    'dad': 'Child',
+    'mom': 'Child',
+    'parent': 'Child',
+    'son': 'Parent',
+    'daughter': 'Parent',
+    'child': 'Parent',
+    'brother': 'Sibling',
+    'sister': 'Sibling',
+    'sibling': 'Sibling',
+    'friend': 'Friend',
+    'colleague': 'Colleague',
+    'coworker': 'Coworker',
+    'manager': 'Direct Report',
+    'boss': 'Direct Report',
+    'direct report': 'Manager',
+    'mentor': 'Mentee',
+    'mentee': 'Mentor',
+    'cousin': 'Cousin',
+    'grandfather': 'Grandchild',
+    'grandmother': 'Grandchild',
+    'grandparent': 'Grandchild',
+    'grandson': 'Grandparent',
+    'granddaughter': 'Grandparent',
+    'grandchild': 'Grandparent',
+    'uncle': 'Niece/Nephew',
+    'aunt': 'Niece/Nephew',
+    'nephew': 'Aunt/Uncle',
+    'niece': 'Aunt/Uncle',
+    'related': 'Related'
+  };
+  if (directPairs[lower]) return directPairs[lower];
+  return raw || 'Related';
+}
+
+async function syncBidirectionalRelationships(sourcePerson, previousRelationships = []) {
+  if (!sourcePerson || !sourcePerson.id) return;
+  const allPeople = await getAll('people');
+  const sourceIdStr = String(sourcePerson.id);
+  const currentRels = Array.isArray(sourcePerson.relationships) ? sourcePerson.relationships : [];
+  const currentTargetIds = new Set(currentRels.map(r => String(r.targetId)));
+
+  // Remove stale reciprocal links that were removed from sourcePerson
+  for (const prev of previousRelationships) {
+    const prevTargetIdStr = String(prev.targetId);
+    if (!currentTargetIds.has(prevTargetIdStr) && prevTargetIdStr !== sourceIdStr) {
+      const targetPerson = allPeople.find(p => String(p.id) === prevTargetIdStr);
+      if (targetPerson && Array.isArray(targetPerson.relationships)) {
+        const filtered = targetPerson.relationships.filter(r => String(r.targetId) !== sourceIdStr);
+        if (filtered.length !== targetPerson.relationships.length) {
+          targetPerson.relationships = filtered;
+          await saveItem('people', targetPerson);
+        }
+      }
+    }
+  }
+
+  // Add or update reciprocal links on each currently tagged target person
+  for (const rel of currentRels) {
+    const targetIdStr = String(rel.targetId);
+    if (!targetIdStr || targetIdStr === sourceIdStr) continue;
+    const targetPerson = allPeople.find(p => String(p.id) === targetIdStr);
+    if (!targetPerson) continue;
+
+    if (!Array.isArray(targetPerson.relationships)) {
+      targetPerson.relationships = [];
+    }
+
+    const reciprocalLabel = getInverseRelationshipLabel(rel.relName, sourcePerson, targetPerson);
+    const existingIdx = targetPerson.relationships.findIndex(r => String(r.targetId) === sourceIdStr);
+    if (existingIdx === -1) {
+      targetPerson.relationships.push({
+        targetId: sourceIdStr,
+        relName: reciprocalLabel
+      });
+      await saveItem('people', targetPerson);
+    } else if (!targetPerson.relationships[existingIdx].relName) {
+      targetPerson.relationships[existingIdx].relName = reciprocalLabel;
+      await saveItem('people', targetPerson);
+    }
+  }
 }
 
 // --- CSV IMPORT / TEMPLATE ENGINE ---
@@ -599,10 +802,17 @@ async function handleCsvFileImport() {
       const aspect = getCol(r, 'aspect') || 'Daily';
       if (!customAspects.includes(aspect)) customAspects.push(aspect);
       const endDate = getCol(r, 'endDate') || DEFAULT_REMINDER_END_DATE;
-      const routine = ['true', '1', 'yes'].includes(getCol(r, 'routine').toLowerCase());
+      const modeRaw = getCol(r, 'mode').toLowerCase();
+      const routineLegacy = ['true', '1', 'yes'].includes(getCol(r, 'routine').toLowerCase());
+      const mode = ['routine', 'reminder', 'alert'].includes(modeRaw)
+        ? modeRaw
+        : (routineLegacy ? 'routine' : 'reminder');
       const repeatsRaw = getCol(r, 'repeats').toLowerCase();
       const repeats = repeatsRaw === '' ? true : ['true', '1', 'yes'].includes(repeatsRaw);
-      const repeatMode = getCol(r, 'repeatMode') || 'weekly';
+      const repeatModeRaw = getCol(r, 'repeatMode').toLowerCase();
+      const repeatMode = (repeatModeRaw === 'days' || repeatModeRaw === 'intervaldays')
+        ? 'intervalDays'
+        : (repeatModeRaw === 'monthly' ? 'monthly' : 'weekly');
       const repeatInterval = Math.max(1, parseInt(getCol(r, 'repeatInterval'), 10) || 1);
       const daysRaw = getCol(r, 'days');
       const days = daysRaw
@@ -613,10 +823,12 @@ async function handleCsvFileImport() {
         title,
         startDate,
         endDate,
-        routine,
+        mode,
+        routine: mode === 'routine',
         repeats,
         repeatMode,
         repeatInterval,
+        intervalDays: repeatMode === 'intervalDays' ? repeatInterval : 1,
         weeksInterval: repeatMode === 'weekly' ? repeatInterval : 1,
         monthsInterval: repeatMode === 'monthly' ? repeatInterval : 1,
         aspect,
@@ -815,7 +1027,7 @@ function setupEventListeners() {
     summaryToggle.addEventListener('change', (e) => {
       showReminderSummary = e.target.checked;
       const sub = document.getElementById('agenda-mode-subtitle');
-      if (sub) sub.textContent = showReminderSummary ? 'Reminders & Routines' : 'Tasks & Events';
+      if (sub) sub.textContent = showReminderSummary ? 'Reminders, Routines & Alerts' : 'Tasks & Events';
       renderHome();
     });
   }
@@ -890,6 +1102,13 @@ function setupEventListeners() {
     if (e.target.id === 'reminder-modal') {
       document.getElementById('reminder-modal').classList.add('hidden');
     }
+  });
+
+  // Three-way toggle for Reminder Mode (Routine / Reminder / Alert)
+  document.querySelectorAll('#reminder-mode-toggle .three-way-option').forEach(btn => {
+    btn.addEventListener('click', () => {
+      setReminderModeToggle(btn.dataset.mode);
+    });
   });
 
   // People modal controls
@@ -984,7 +1203,7 @@ function setupEventListeners() {
     document.getElementById('reminder-repeat-options')?.classList.toggle('hidden', !e.target.checked);
   });
   document.getElementById('reminder-repeat-unit')?.addEventListener('change', (e) => {
-    setReminderRepeatMode(e.target.value === 'month' ? 'monthly' : 'weekly');
+    setReminderRepeatMode(e.target.value);
   });
   document.getElementById('reminder-start-date')?.addEventListener('change', (e) => {
     const startObj = parseLocalDate(e.target.value);
@@ -1066,6 +1285,27 @@ function setupEventListeners() {
   setupAllStandardDropdowns();
 }
 
+function setReminderModeToggle(mode) {
+  const validMode = ['routine', 'reminder', 'alert'].includes(mode) ? mode : 'reminder';
+  const hiddenEl = document.getElementById('reminder-mode');
+  if (hiddenEl) hiddenEl.value = validMode;
+
+  document.querySelectorAll('#reminder-mode-toggle .three-way-option').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.mode === validMode);
+  });
+
+  const hintEl = document.getElementById('reminder-mode-hint');
+  if (hintEl) {
+    if (validMode === 'routine') {
+      hintEl.textContent = 'Shows only on scheduled days; completion can only be marked on that day.';
+    } else if (validMode === 'alert') {
+      hintEl.textContent = 'Shows only under Today starting 10% of cycle days before target date, with days since.';
+    } else {
+      hintEl.textContent = 'Shows for today, this week, this month, and this quarter.';
+    }
+  }
+}
+
 function populateMonthlyDayDropdown(selectedDay = 1) {
   const sel = document.getElementById('monthly-day-select');
   if (!sel) return;
@@ -1078,11 +1318,22 @@ function populateMonthlyDayDropdown(selectedDay = 1) {
 }
 
 function setReminderRepeatMode(mode) {
-  const isMonthly = mode === 'monthly';
+  let normalized = 'weekly';
+  let unitVal = 'week';
+  if (mode === 'days' || mode === 'intervalDays') {
+    normalized = 'days';
+    unitVal = 'days';
+  } else if (mode === 'month' || mode === 'monthly') {
+    normalized = 'monthly';
+    unitVal = 'month';
+  }
+
   const unitSel = document.getElementById('reminder-repeat-unit');
-  if (unitSel) unitSel.value = isMonthly ? 'month' : 'week';
-  document.getElementById('weekly-repeat-panel')?.classList.toggle('hidden', isMonthly);
-  document.getElementById('monthly-repeat-panel')?.classList.toggle('hidden', !isMonthly);
+  if (unitSel) unitSel.value = unitVal;
+
+  document.getElementById('days-repeat-panel')?.classList.toggle('hidden', normalized !== 'days');
+  document.getElementById('weekly-repeat-panel')?.classList.toggle('hidden', normalized !== 'weekly');
+  document.getElementById('monthly-repeat-panel')?.classList.toggle('hidden', normalized !== 'monthly');
 }
 
 function setupTabNavigation() {
@@ -1228,19 +1479,29 @@ function isTaskOnDate(task, targetDate) {
   return false;
 }
 
-function isTaskInWeek(task, startDate) {
+function isTaskInWeek(task, startDate, minDateObj = null) {
   if (!task || !task.deadline) return false;
+  const minStr = minDateObj ? toIsoDateStr(parseLocalDate(minDateObj)) : null;
   const weekDates = getWeekDateStrings(startDate);
   if (task.deadlineType === 'week' || /^\d{4}-W\d{2}$/.test(task.deadline)) {
+    const wr = getIsoWeekRange(task.deadline);
+    if (!wr) return false;
+    if (minDateObj && wr.end < parseLocalDate(minDateObj)) return false;
     return weekDates.some(dStr => getIsoWeekStr(dStr) === task.deadline);
   }
-  return weekDates.includes(task.deadline);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(task.deadline)) {
+    if (minStr && task.deadline < minStr) return false;
+    return weekDates.includes(task.deadline);
+  }
+  return false;
 }
 
-function isTaskInMonth(task, targetDate) {
+function isTaskInMonth(task, targetDate, minDateObj = null) {
   if (!task || !task.deadline) return false;
   const ref = parseLocalDate(targetDate);
   const monthRange = getMonthRange(ref);
+  const minDate = minDateObj ? parseLocalDate(minDateObj) : null;
+  const minStr = minDate ? toIsoDateStr(minDate) : null;
   const ym = `${ref.getFullYear()}-${String(ref.getMonth() + 1).padStart(2, '0')}`;
 
   if (task.deadlineType === 'month' || /^\d{4}-\d{2}$/.test(task.deadline)) {
@@ -1248,19 +1509,24 @@ function isTaskInMonth(task, targetDate) {
   }
   if (task.deadlineType === 'week' || /^\d{4}-W\d{2}$/.test(task.deadline)) {
     const wr = getIsoWeekRange(task.deadline);
-    return wr ? (wr.start <= monthRange.end && wr.end >= monthRange.start) : false;
+    if (!wr) return false;
+    if (minDate && wr.end < minDate) return false;
+    return wr.start <= monthRange.end && wr.end >= monthRange.start;
   }
   if (/^\d{4}-\d{2}-\d{2}$/.test(task.deadline)) {
+    if (minStr && task.deadline < minStr) return false;
     return isDateWithinRange(task.deadline, monthRange);
   }
   return false;
 }
 
-function isTaskInQuarter(task, targetDate) {
+function isTaskInQuarter(task, targetDate, minDateObj = null) {
   if (!task || !task.deadline) return false;
   const ref = parseLocalDate(targetDate);
   const qNum = Math.floor(ref.getMonth() / 3) + 1;
   const qRange = getQuarterRange(ref);
+  const minDate = minDateObj ? parseLocalDate(minDateObj) : null;
+  const minStr = minDate ? toIsoDateStr(minDate) : null;
 
   if (task.deadlineType === 'quarter' || /^Q[1-4]$/i.test(task.deadline)) {
     return task.deadline.toUpperCase() === `Q${qNum}`;
@@ -1269,13 +1535,17 @@ function isTaskInQuarter(task, targetDate) {
     const [y, m] = task.deadline.split('-').map(Number);
     const mStart = new Date(y, m - 1, 1);
     const mEnd = new Date(y, m, 0);
+    if (minDate && mEnd < minDate) return false;
     return mStart <= qRange.end && mEnd >= qRange.start;
   }
   if (task.deadlineType === 'week' || /^\d{4}-W\d{2}$/.test(task.deadline)) {
     const wr = getIsoWeekRange(task.deadline);
-    return wr ? (wr.start <= qRange.end && wr.end >= qRange.start) : false;
+    if (!wr) return false;
+    if (minDate && wr.end < minDate) return false;
+    return wr.start <= qRange.end && wr.end >= qRange.start;
   }
   if (/^\d{4}-\d{2}-\d{2}$/.test(task.deadline)) {
+    if (minStr && task.deadline < minStr) return false;
     return isDateWithinRange(task.deadline, qRange);
   }
   return false;
@@ -1290,6 +1560,7 @@ async function renderHome() {
   renderAgendaSummary(tasks, events, reminders);
 
   const today = getTodayLocal();
+  const todayStr = toIsoDateStr(today);
   const startOfWeek = getStartOfWeek(today, currentWeekOffset);
   const weekDaysContainer = document.getElementById('week-days-container');
   weekDaysContainer.innerHTML = '';
@@ -1314,7 +1585,14 @@ async function renderHome() {
 
     const dayTasks = tasks.filter(t => isTaskOnDate(t, dayDate));
     const dayEvents = events.filter(ev => isEventOnDate(ev, dayDate));
-    const dayReminders = reminders.filter(r => isReminderOnDate(r, dayDate));
+    const dayReminders = reminders.filter(r => {
+      const mode = getReminderMode(r);
+      if (mode === 'alert') {
+        if (dateStr !== todayStr) return false;
+        return Boolean(getAlertStatusForToday(r, today));
+      }
+      return isReminderOnDate(r, dayDate);
+    });
 
     const itemCount = showReminderSummary
       ? dayReminders.length
@@ -1351,7 +1629,26 @@ function renderAgendaSummary(tasks, events, reminders) {
     const quarterEntries = [];
 
     reminders.forEach(r => {
-      const isRoutine = Boolean(r.routine);
+      const mode = getReminderMode(r);
+
+      // Alert mode: shows ONLY under Today starting 10% of days before deadline, with days since
+      if (mode === 'alert') {
+        const alertStatus = getAlertStatusForToday(r, today);
+        if (alertStatus && alertStatus.visible) {
+          todayEntries.push({
+            reminder: r,
+            mode: 'alert',
+            occ: {
+              date: todayStr,
+              completed: alertStatus.completedToday
+            },
+            daysSince: alertStatus.daysSince,
+            targetDate: alertStatus.targetDate
+          });
+        }
+        return;
+      }
+
       const allOccs = getReminderOccurrenceDates(r);
 
       const seenToday = new Set();
@@ -1362,60 +1659,69 @@ function renderAgendaSummary(tasks, events, reminders) {
       allOccs.forEach(occ => {
         if (!occ || !occ.date) return;
 
+        // Today
         if (occ.date === todayStr && !seenToday.has(occ.date)) {
           seenToday.add(occ.date);
-          todayEntries.push({ reminder: r, occ });
+          todayEntries.push({ reminder: r, mode, occ });
         }
 
-        if (isRoutine) return;
+        // Routine mode: shows ONLY on those specific days (Today), never in Week/Month/Quarter buckets
+        if (mode === 'routine') return;
+
+        // Future dates only (strictly after today) for This Week, This Month, and This Quarter
+        if (occ.date <= todayStr) return;
 
         const dObj = parseLocalDate(occ.date);
-        const isTodayDate = occ.date === todayStr;
         const isThisWeekDate = weekDateSet.has(occ.date);
         const isThisMonthDate = isDateWithinRange(dObj, monthRange);
         const isThisQuarterDate = isDateWithinRange(dObj, quarterRange);
 
-        if (!isTodayDate && isThisWeekDate && !seenWeek.has(occ.date)) {
+        if (isThisWeekDate && !seenWeek.has(occ.date)) {
           seenWeek.add(occ.date);
-          weekEntries.push({ reminder: r, occ });
+          weekEntries.push({ reminder: r, mode, occ });
         }
 
-        if (!isTodayDate && !isThisWeekDate && isThisMonthDate && !seenMonth.has(occ.date)) {
+        if (!isThisWeekDate && isThisMonthDate && !seenMonth.has(occ.date)) {
           seenMonth.add(occ.date);
-          monthEntries.push({ reminder: r, occ });
+          monthEntries.push({ reminder: r, mode, occ });
         }
 
-        if (!isTodayDate && !isThisWeekDate && !isThisMonthDate && isThisQuarterDate && !seenQuarter.has(occ.date)) {
+        if (!isThisWeekDate && !isThisMonthDate && isThisQuarterDate && !seenQuarter.has(occ.date)) {
           seenQuarter.add(occ.date);
-          quarterEntries.push({ reminder: r, occ });
+          quarterEntries.push({ reminder: r, mode, occ });
         }
       });
     });
+
+    weekEntries.sort((a, b) => a.occ.date.localeCompare(b.occ.date));
+    monthEntries.sort((a, b) => a.occ.date.localeCompare(b.occ.date));
+    quarterEntries.sort((a, b) => a.occ.date.localeCompare(b.occ.date));
 
     renderAgendaList('agenda-today', todayEntries, 'reminder');
     renderAgendaList('agenda-week', weekEntries, 'reminder');
     renderAgendaList('agenda-month', monthEntries, 'reminder');
     renderAgendaList('agenda-quarter', quarterEntries, 'reminder');
   } else {
+    // Future-only filter (>= today) for This Week, This Month, and This Quarter
     const todayEvents = events.filter(ev => isEventOnDate(ev, today));
-    const weekEvents = events.filter(ev => isEventInWeek(ev, weekStart) && !isEventOnDate(ev, today));
-    const monthEvents = events.filter(ev => isEventInMonth(ev, today) && !isEventInWeek(ev, weekStart));
-    const quarterEvents = events.filter(ev => isEventInQuarter(ev, today) && !isEventInMonth(ev, today));
+    const weekEvents = events.filter(ev => isEventInWeek(ev, weekStart, today) && !isEventOnDate(ev, today));
+    const monthEvents = events.filter(ev => isEventInMonth(ev, today, today) && !isEventInWeek(ev, weekStart, today));
+    const quarterEvents = events.filter(ev => isEventInQuarter(ev, today, today) && !isEventInMonth(ev, today, today));
 
     const todayCombined = [
       ...tasks.filter(t => isTaskOnDate(t, today)).map(t => ({ kind: 'task', item: t })),
       ...todayEvents.map(ev => ({ kind: 'event', item: ev }))
     ];
     const weekCombined = [
-      ...tasks.filter(t => isTaskInWeek(t, weekStart) && !isTaskOnDate(t, today)).map(t => ({ kind: 'task', item: t })),
+      ...tasks.filter(t => isTaskInWeek(t, weekStart, today) && !isTaskOnDate(t, today)).map(t => ({ kind: 'task', item: t })),
       ...weekEvents.map(ev => ({ kind: 'event', item: ev }))
     ];
     const monthCombined = [
-      ...tasks.filter(t => isTaskInMonth(t, today) && !isTaskInWeek(t, weekStart)).map(t => ({ kind: 'task', item: t })),
+      ...tasks.filter(t => isTaskInMonth(t, today, today) && !isTaskInWeek(t, weekStart, today)).map(t => ({ kind: 'task', item: t })),
       ...monthEvents.map(ev => ({ kind: 'event', item: ev }))
     ];
     const quarterCombined = [
-      ...tasks.filter(t => isTaskInQuarter(t, today) && !isTaskInMonth(t, today)).map(t => ({ kind: 'task', item: t })),
+      ...tasks.filter(t => isTaskInQuarter(t, today, today) && !isTaskInMonth(t, today, today)).map(t => ({ kind: 'task', item: t })),
       ...quarterEvents.map(ev => ({ kind: 'event', item: ev }))
     ];
 
@@ -1435,11 +1741,16 @@ function renderAgendaList(containerId, items, mode = 'tasksEvents') {
   }
   if (mode === 'reminder') {
     container.innerHTML = '';
+    const todayStr = toIsoDateStr(getTodayLocal());
+
     items.forEach(entry => {
       const rem = entry.reminder || entry;
+      const remMode = entry.mode || getReminderMode(rem);
       const occ = entry.occ || { date: '', completed: false };
+      const isRoutineNotToday = remMode === 'routine' && occ.date !== todayStr;
+
       const row = document.createElement('div');
-      row.className = `occurrence-item ${occ.completed ? 'completed' : ''}`;
+      row.className = `occurrence-item ${occ.completed ? 'completed' : ''} ${isRoutineNotToday ? 'disabled-day' : ''}`;
 
       const left = document.createElement('label');
       left.className = 'occurrence-left';
@@ -1447,6 +1758,7 @@ function renderAgendaList(containerId, items, mode = 'tasksEvents') {
       const cb = document.createElement('input');
       cb.type = 'checkbox';
       cb.checked = Boolean(occ.completed);
+      cb.disabled = isRoutineNotToday;
       cb.addEventListener('change', (ev) => {
         ev.stopPropagation();
         toggleReminderOccurrenceCompletion(rem.id, occ.date);
@@ -1454,7 +1766,14 @@ function renderAgendaList(containerId, items, mode = 'tasksEvents') {
 
       const span = document.createElement('span');
       span.className = 'occurrence-label';
-      span.innerHTML = `<strong>${escapeHtml(rem.title)}</strong> (${escapeHtml(occ.date || rem.aspect || 'Daily')})${rem.routine ? ' <span class="routine-badge">Routine</span>' : ''}`;
+      if (remMode === 'alert') {
+        const daysTxt = entry.daysSince === 1 ? '1 day since' : `${entry.daysSince} days since`;
+        span.innerHTML = `<strong>${escapeHtml(rem.title)}</strong> (${daysTxt}) <span class="alert-badge">Alert</span>`;
+      } else if (remMode === 'routine') {
+        span.innerHTML = `<strong>${escapeHtml(rem.title)}</strong> (${escapeHtml(occ.date || rem.aspect || 'Daily')}) <span class="routine-badge">Routine</span>`;
+      } else {
+        span.innerHTML = `<strong>${escapeHtml(rem.title)}</strong> (${escapeHtml(occ.date || rem.aspect || 'Daily')})`;
+      }
 
       left.appendChild(cb);
       left.appendChild(span);
@@ -1660,6 +1979,12 @@ function isEventInTargetQuarter(ev, targetQuarterDate, includeLeadForCurrent = f
   return false;
 }
 
+function getEventChronologicalKey(ev) {
+  const d = parseLocalDate(ev.date);
+  if (!d || Number.isNaN(d.getTime())) return 9999;
+  return (d.getMonth() + 1) * 100 + d.getDate();
+}
+
 function selectEventTypeFilter(typeName) {
   currentEventTypeFilter = typeName;
   renderEvents();
@@ -1713,9 +2038,15 @@ async function renderEvents() {
   const resetWrap = document.getElementById('events-quarter-reset-wrap');
   if (resetWrap) resetWrap.classList.toggle('hidden', currentQuarterOffset === 0);
 
+  // Sort chronologically (month/day ascending, then original date ascending)
   const filteredEvents = events
     .filter(ev => isEventInTargetQuarter(ev, targetQuarterDate, currentQuarterOffset === 0))
-    .filter(ev => currentEventTypeFilter === 'All' || ev.type === currentEventTypeFilter);
+    .filter(ev => currentEventTypeFilter === 'All' || ev.type === currentEventTypeFilter)
+    .sort((a, b) => {
+      const keyDiff = getEventChronologicalKey(a) - getEventChronologicalKey(b);
+      if (keyDiff !== 0) return keyDiff;
+      return String(a.date || '').localeCompare(String(b.date || ''));
+    });
 
   const eventsList = document.getElementById('events-list');
   eventsList.innerHTML = '';
@@ -1768,19 +2099,39 @@ function isEventOnDate(ev, targetDate) {
   return eDate.getMonth() === tDate.getMonth() && eDate.getDate() === tDate.getDate();
 }
 
-function isEventInWeek(ev, startDate) {
+function isEventInWeek(ev, startDate, minDateObj = null) {
+  const minStr = minDateObj ? toIsoDateStr(parseLocalDate(minDateObj)) : null;
   const dates = getWeekDateStrings(startDate);
-  return dates.some(dStr => isEventOnDate(ev, dStr));
+  return dates.some(dStr => {
+    if (minStr && dStr < minStr) return false;
+    return isEventOnDate(ev, dStr);
+  });
 }
 
-function isEventInMonth(ev, targetDate) {
+function isEventInMonth(ev, targetDate, minDateObj = null) {
   if (!ev.date) return false;
-  return parseLocalDate(ev.date).getMonth() === parseLocalDate(targetDate).getMonth();
+  const eDate = parseLocalDate(ev.date);
+  const tDate = parseLocalDate(targetDate);
+  if (eDate.getMonth() !== tDate.getMonth()) return false;
+  if (minDateObj) {
+    const minDate = parseLocalDate(minDateObj);
+    const occurrenceThisYear = new Date(tDate.getFullYear(), eDate.getMonth(), eDate.getDate());
+    if (occurrenceThisYear < minDate) return false;
+  }
+  return true;
 }
 
-function isEventInQuarter(ev, targetDate) {
+function isEventInQuarter(ev, targetDate, minDateObj = null) {
   if (!ev.date) return false;
-  return Math.floor(parseLocalDate(ev.date).getMonth() / 3) === Math.floor(parseLocalDate(targetDate).getMonth() / 3);
+  const eDate = parseLocalDate(ev.date);
+  const tDate = parseLocalDate(targetDate);
+  if (Math.floor(eDate.getMonth() / 3) !== Math.floor(tDate.getMonth() / 3)) return false;
+  if (minDateObj) {
+    const minDate = parseLocalDate(minDateObj);
+    const occurrenceThisYear = new Date(tDate.getFullYear(), eDate.getMonth(), eDate.getDate());
+    if (occurrenceThisYear < minDate) return false;
+  }
+  return true;
 }
 
 // --- REMINDERS TAB ---
@@ -1808,6 +2159,7 @@ function resetReminderForm() {
   if (document.getElementById('reminder-end-date')) {
     document.getElementById('reminder-end-date').value = DEFAULT_REMINDER_END_DATE;
   }
+  setReminderModeToggle('reminder');
   if (document.getElementById('reminder-repeats-toggle')) {
     document.getElementById('reminder-repeats-toggle').checked = true;
     document.getElementById('reminder-repeat-options')?.classList.remove('hidden');
@@ -1815,7 +2167,7 @@ function resetReminderForm() {
   if (document.getElementById('reminder-repeat-interval')) {
     document.getElementById('reminder-repeat-interval').value = 1;
   }
-  setReminderRepeatMode('weekly');
+  setReminderRepeatMode('days');
   populateMonthlyDayDropdown(todayObj.getDate());
   if (document.getElementById('monthly-pattern-day')) {
     document.getElementById('monthly-pattern-day').checked = true;
@@ -1858,8 +2210,8 @@ function generateReminderOccurrences(reminder) {
 
   const repeatMode = reminder.repeatMode || 'weekly';
 
-  if (repeatMode === 'intervalDays') {
-    const stepDays = Math.max(1, parseInt(reminder.intervalDays || reminder.repeatInterval, 10) || 30);
+  if (repeatMode === 'intervalDays' || repeatMode === 'days') {
+    const stepDays = Math.max(1, parseInt(reminder.intervalDays || reminder.repeatInterval, 10) || 1);
     return generateEveryNDaysOccurrences(toIsoDateStr(start), stepDays, toIsoDateStr(end), existingMap);
   }
 
@@ -1952,6 +2304,61 @@ async function toggleReminderOccurrenceCompletion(reminderId, occDate) {
   const rem = reminders.find(item => item.id == reminderId);
   if (!rem) return;
 
+  const mode = getReminderMode(rem);
+  const today = getTodayLocal();
+  const todayStr = toIsoDateStr(today);
+
+  // Routine mode: completion is possible ONLY for the current day (Today)
+  if (mode === 'routine' && occDate !== todayStr) {
+    return;
+  }
+
+  // Alert mode: completion is marked under the day it was marked completed (Today) instead of the next target instance
+  if (mode === 'alert') {
+    const occs = getReminderOccurrenceDates(rem);
+    const existingTodayIdx = occs.findIndex(o => o.date === todayStr);
+    const isCurrentlyCompletedToday = existingTodayIdx !== -1 && Boolean(occs[existingTodayIdx].completed);
+
+    const cycleDays = getReminderCycleDays(rem);
+    const endStr = rem.endDate || DEFAULT_REMINDER_END_DATE;
+
+    if (!isCurrentlyCompletedToday) {
+      // Mark completed on todayStr (the day it was marked) instead of the upcoming target instance
+      const pastOccs = occs.filter(o => o.date < todayStr);
+      pastOccs.push({ date: todayStr, completed: true });
+
+      const repeatsEnabled = rem.repeats !== undefined ? Boolean(rem.repeats) : true;
+      let futureOccs = [];
+      if (repeatsEnabled) {
+        const nextTarget = new Date(today.getFullYear(), today.getMonth(), today.getDate() + cycleDays);
+        futureOccs = generateEveryNDaysOccurrences(toIsoDateStr(nextTarget), cycleDays, endStr);
+      }
+      rem.occurrences = [...pastOccs, ...futureOccs];
+    } else {
+      // Undo completion on todayStr and restore target cadence from today
+      const pastOccs = occs.filter(o => o.date < todayStr);
+      const repeatsEnabled = rem.repeats !== undefined ? Boolean(rem.repeats) : true;
+      const restoredOccs = repeatsEnabled
+        ? generateEveryNDaysOccurrences(todayStr, cycleDays, endStr)
+        : [{ date: todayStr, completed: false }];
+      rem.occurrences = [...pastOccs, ...restoredOccs];
+    }
+
+    await saveItem('reminders', rem);
+    renderReminders();
+    renderPeople();
+    renderHome();
+    if (activeHabitReminderId == reminderId && !document.getElementById('reminder-calendar-modal').classList.contains('hidden')) {
+      await renderReminderHabitCalendarModal();
+    }
+    if (!document.getElementById('day-details-modal').classList.contains('hidden') && activeDayModalDateStr) {
+      const dObj = parseLocalDate(activeDayModalDateStr);
+      await showDayDetails(getDayNameFromDate(dObj), activeDayModalDateStr, null, null, null, dObj);
+    }
+    return;
+  }
+
+  // Standard reminder or routine on Today
   rem.occurrences = getReminderOccurrenceDates(rem).map(occ =>
     occ.date === occDate ? { ...occ, completed: !occ.completed } : occ
   );
@@ -2001,11 +2408,13 @@ function getPersonReminderCompletionStats(person, allReminders) {
 }
 
 async function duplicateReminderItem(reminder) {
+  const mode = getReminderMode(reminder);
   const copy = {
     title: `${reminder.title} (Copy)`,
     startDate: reminder.startDate,
     endDate: reminder.endDate || DEFAULT_REMINDER_END_DATE,
-    routine: Boolean(reminder.routine),
+    mode,
+    routine: mode === 'routine',
     repeats: reminder.repeats !== undefined ? Boolean(reminder.repeats) : true,
     repeatMode: reminder.repeatMode || 'weekly',
     repeatInterval: reminder.repeatInterval || reminder.weeksInterval || 1,
@@ -2041,6 +2450,9 @@ async function renderReminderHabitCalendarModal() {
   const reminders = await getAll('reminders');
   const rem = reminders.find(r => r.id == activeHabitReminderId);
   if (!rem) return;
+
+  const remMode = getReminderMode(rem);
+  const todayStr = toIsoDateStr(getTodayLocal());
 
   document.getElementById('reminder-cal-title').textContent = rem.title;
   const baseDate = activeHabitMonthDate || getTodayLocal();
@@ -2084,10 +2496,15 @@ async function renderReminderHabitCalendarModal() {
     if (isScheduled) {
       cell.classList.add('scheduled');
       if (isDone) cell.classList.add('completed');
-      cell.title = 'Click to toggle completion';
-      cell.addEventListener('click', async () => {
-        await toggleReminderOccurrenceCompletion(rem.id, dateStr);
-      });
+      const canToggle = remMode !== 'routine' || dateStr === todayStr;
+      if (canToggle) {
+        cell.title = 'Click to toggle completion';
+        cell.addEventListener('click', async () => {
+          await toggleReminderOccurrenceCompletion(rem.id, dateStr);
+        });
+      } else {
+        cell.title = 'Routine completion can only be marked on the current day';
+      }
     }
     cell.textContent = cellDate.getDate();
     grid.appendChild(cell);
@@ -2108,7 +2525,7 @@ async function renderReminders() {
   customAspects = [...new Set(['Daily', 'People', ...reminders.map(r => r.aspect).filter(Boolean), ...customAspects])];
 
   const chipsContainer = document.getElementById('aspect-chips');
-  chipsContainer.innerHTML = customAspects.map(a => `
+  chipsContainer.innerHTML = ['All', ...customAspects].map(a => `
     <div class="chip ${currentAspect === a ? 'active' : ''}" onclick="selectAspect('${escapeJsArg(a)}')">${escapeHtml(a)}</div>
   `).join('');
 
@@ -2122,7 +2539,7 @@ async function renderReminders() {
 
   const aspectsToRender = currentAspect === 'All'
     ? customAspects
-    : [...new Set([currentAspect, ...customAspects])];
+    : [currentAspect];
 
   aspectsToRender.forEach(aspectName => {
     const groupReminders = reminders.filter(r => (r.aspect || 'Daily') === aspectName);
@@ -2148,10 +2565,14 @@ async function renderReminders() {
     } else {
       groupReminders.forEach(r => {
         const scorePct = getReminderCompletionScoreThroughYesterday(r);
+        const mode = getReminderMode(r);
+        const modeBadge = mode === 'routine'
+          ? '<span class="routine-badge">Routine</span>'
+          : (mode === 'alert' ? '<span class="alert-badge">Alert</span>' : '');
         const row = document.createElement('div');
         row.className = 'list-item reminder-list-row';
         row.innerHTML = `
-          <div class="item-title">${escapeHtml(r.title)}</div>
+          <div class="item-title">${escapeHtml(r.title)}${modeBadge}</div>
           <span class="reminder-completion-score">${scorePct}%</span>
         `;
         row.addEventListener('click', () => openReminderHabitCalendar(r.id));
@@ -2167,7 +2588,9 @@ async function renderReminders() {
 
 function selectAspect(a) {
   currentAspect = a;
-  expandedReminderAspect = a;
+  if (a !== 'All') {
+    expandedReminderAspect = a;
+  }
   renderReminders();
 }
 
@@ -2187,10 +2610,12 @@ async function handleReminderSubmit(e) {
   e.preventDefault();
   const id = document.getElementById('reminder-id').value;
   const selectedDays = Array.from(document.querySelectorAll('.day-chip.selected')).map(chip => parseInt(chip.dataset.day, 10));
-  const isRoutine = Boolean(document.getElementById('reminder-routine')?.checked);
+  const modeVal = document.getElementById('reminder-mode')?.value || 'reminder';
   const repeatsEnabled = Boolean(document.getElementById('reminder-repeats-toggle')?.checked);
-  const unitVal = document.getElementById('reminder-repeat-unit')?.value || 'week';
-  const repeatMode = unitVal === 'month' ? 'monthly' : 'weekly';
+  const unitVal = document.getElementById('reminder-repeat-unit')?.value || 'days';
+  const repeatMode = unitVal === 'days'
+    ? 'intervalDays'
+    : (unitVal === 'month' ? 'monthly' : 'weekly');
   const repeatInterval = Math.max(1, parseInt(document.getElementById('reminder-repeat-interval')?.value, 10) || 1);
 
   const monthlyPatternRadio = document.querySelector('input[name="monthly-pattern-type"]:checked');
@@ -2206,20 +2631,26 @@ async function handleReminderSubmit(e) {
   }
 
   let existingOccurrences = [];
+  let linkedPersonId = undefined;
   if (id) {
     const existingAll = await getAll('reminders');
     const found = existingAll.find(item => item.id == parseInt(id, 10));
-    if (found && Array.isArray(found.occurrences)) existingOccurrences = found.occurrences;
+    if (found) {
+      if (Array.isArray(found.occurrences)) existingOccurrences = found.occurrences;
+      if (found.linkedPersonId !== undefined) linkedPersonId = found.linkedPersonId;
+    }
   }
 
   const reminder = {
     title: document.getElementById('reminder-title').value,
     startDate: document.getElementById('reminder-start-date').value,
     endDate: document.getElementById('reminder-end-date')?.value || DEFAULT_REMINDER_END_DATE,
-    routine: isRoutine,
+    mode: modeVal,
+    routine: modeVal === 'routine',
     repeats: repeatsEnabled,
     repeatMode,
     repeatInterval,
+    intervalDays: repeatMode === 'intervalDays' ? repeatInterval : 1,
     monthsInterval: repeatMode === 'monthly' ? repeatInterval : 1,
     weeksInterval: repeatMode === 'weekly' ? repeatInterval : 1,
     monthlyPattern,
@@ -2230,6 +2661,9 @@ async function handleReminderSubmit(e) {
     days: selectedDays,
     occurrences: existingOccurrences
   };
+  if (linkedPersonId !== undefined) {
+    reminder.linkedPersonId = linkedPersonId;
+  }
   reminder.occurrences = generateReminderOccurrences(reminder);
 
   if (id) reminder.id = parseInt(id, 10);
@@ -2603,6 +3037,10 @@ async function handlePersonSubmit(e) {
 
   const notesText = document.getElementById('person-notes').value || '';
   const existingPerson = id ? people.find(item => item.id == parseInt(id, 10)) : null;
+  const previousRelationships = existingPerson && Array.isArray(existingPerson.relationships)
+    ? existingPerson.relationships.map(r => ({ ...r }))
+    : [];
+
   let notesList = existingPerson ? normalizePersonNotes(existingPerson) : [];
   if (!id && notesText.trim()) {
     notesList = notesText.trim().split('\n').map(s => s.trim()).filter(Boolean).map((line, i) => ({
@@ -2635,6 +3073,7 @@ async function handlePersonSubmit(e) {
 
   const savedId = await saveItem('people', person);
   person.id = id ? parseInt(id, 10) : savedId;
+  await syncBidirectionalRelationships(person, previousRelationships);
   await syncPersonReminder(person);
 
   resetPersonFormForCreate();
@@ -2747,7 +3186,7 @@ function showPersonDetails(p, allPeople, tasks, events, allReminders = []) {
       </div>
 
       <div class="person-box-section">
-        <h4>Connect Reminder</h4>
+        <h4>Connect Reminder (Alert)</h4>
         <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
           <label class="checkbox-inline" for="direct-edit-reminder-enabled">
             <input type="checkbox" id="direct-edit-reminder-enabled" ${draft.reminderEnabled ? 'checked' : ''} onchange="document.getElementById('direct-edit-reminder-days').disabled = !this.checked">
@@ -2813,9 +3252,31 @@ function showPersonDetails(p, allPeople, tasks, events, allReminders = []) {
     return;
   }
 
-  // View Mode
-  const relHtml = (p.relationships && p.relationships.length)
-    ? p.relationships.map(r => {
+  // View Mode - Combine explicit relationships + any incoming reciprocal relationships
+  const combinedRels = [];
+  const seenRelTargetIds = new Set();
+  if (Array.isArray(p.relationships)) {
+    p.relationships.forEach(r => {
+      if (r && r.targetId && !seenRelTargetIds.has(String(r.targetId))) {
+        seenRelTargetIds.add(String(r.targetId));
+        combinedRels.push({ targetId: String(r.targetId), relName: r.relName || 'Related' });
+      }
+    });
+  }
+  allPeople.forEach(other => {
+    if (String(other.id) === String(p.id) || !Array.isArray(other.relationships)) return;
+    const match = other.relationships.find(r => String(r.targetId) === String(p.id));
+    if (match && !seenRelTargetIds.has(String(other.id))) {
+      seenRelTargetIds.add(String(other.id));
+      combinedRels.push({
+        targetId: String(other.id),
+        relName: getInverseRelationshipLabel(match.relName, other, p)
+      });
+    }
+  });
+
+  const relHtml = combinedRels.length
+    ? combinedRels.map(r => {
         const target = allPeople.find(ap => String(ap.id) === String(r.targetId));
         return target ? `<div class="person-note-item">• ${escapeHtml(r.relName)}: <span class="rel-link" onclick="openLinkedPerson(${target.id})">${escapeHtml(target.name)}</span></div>` : '';
       }).join('') || '<p class="text-muted">None</p>'
@@ -2839,7 +3300,7 @@ function showPersonDetails(p, allPeople, tasks, events, allReminders = []) {
 
   const reminderViewHtml = p.reminderEnabled
     ? `<div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
-         <span>Every <strong>${escapeHtml(String(p.reminderDays || 30))} days</strong> (People aspect)</span>
+         <span>Alert every <strong>${escapeHtml(String(p.reminderDays || 30))} days</strong> (People aspect)</span>
          ${remStats ? `<button type="button" class="person-score-pill" onclick="openReminderHabitCalendar(${remStats.reminderId})">${remStats.pct}% (${remStats.completedCount}/${remStats.dueCount})</button>` : ''}
        </div>`
     : '<p class="text-muted">Off</p>';
@@ -3006,6 +3467,10 @@ async function saveDirectPersonChanges(personId) {
   const person = people.find(item => item.id == personId);
   if (!person) return;
 
+  const previousRelationships = Array.isArray(person.relationships)
+    ? person.relationships.map(r => ({ ...r }))
+    : [];
+
   const name = document.getElementById('direct-edit-name')?.value.trim();
   if (!name) return;
 
@@ -3056,15 +3521,16 @@ async function saveDirectPersonChanges(personId) {
   person.notes = notesList.map(n => n.text).join('\n');
 
   await saveItem('people', person);
+  await syncBidirectionalRelationships(person, previousRelationships);
   await syncPersonReminder(person);
-  const updatedReminders = await getAll('reminders');
+  const [updatedPeople, updatedReminders] = await Promise.all([getAll('people'), getAll('reminders')]);
 
   isPersonDetailEditing = false;
   personEditDraft = null;
   renderPeople();
   renderReminders();
   renderHome();
-  showPersonDetails(person, people, tasks, events, updatedReminders);
+  showPersonDetails(person, updatedPeople, tasks, events, updatedReminders);
 }
 
 function openPersonAddNoteInput() {
@@ -3111,10 +3577,20 @@ async function openLinkedPerson(targetId) {
 
 async function deletePersonFromDetails(id) {
   if (confirm('Delete this person?')) {
-    const reminders = await getAll('reminders');
+    const [reminders, allPeople] = await Promise.all([getAll('reminders'), getAll('people')]);
     const linkedRem = reminders.find(r => String(r.linkedPersonId) === String(id));
     if (linkedRem) {
       await deleteItem('reminders', linkedRem.id);
+    }
+    const deletedIdStr = String(id);
+    for (const other of allPeople) {
+      if (String(other.id) !== deletedIdStr && Array.isArray(other.relationships)) {
+        const filtered = other.relationships.filter(r => String(r.targetId) !== deletedIdStr);
+        if (filtered.length !== other.relationships.length) {
+          other.relationships = filtered;
+          await saveItem('people', other);
+        }
+      }
     }
     await deleteItem('people', id);
     isPersonDetailEditing = false;
@@ -3185,10 +3661,20 @@ async function handleLongPressDelete() {
   }
 
   if (storeName === 'people') {
-    const reminders = await getAll('reminders');
+    const [reminders, allPeople] = await Promise.all([getAll('reminders'), getAll('people')]);
     const linkedRem = reminders.find(r => String(r.linkedPersonId) === String(item.id));
     if (linkedRem) {
       await deleteItem('reminders', linkedRem.id);
+    }
+    const deletedIdStr = String(item.id);
+    for (const other of allPeople) {
+      if (String(other.id) !== deletedIdStr && Array.isArray(other.relationships)) {
+        const filtered = other.relationships.filter(r => String(r.targetId) !== deletedIdStr);
+        if (filtered.length !== other.relationships.length) {
+          other.relationships = filtered;
+          await saveItem('people', other);
+        }
+      }
     }
   }
 
@@ -3248,8 +3734,8 @@ async function editItem(storeName, item) {
     if (document.getElementById('reminder-end-date')) {
       document.getElementById('reminder-end-date').value = item.endDate || DEFAULT_REMINDER_END_DATE;
     }
-    const routineCb = document.getElementById('reminder-routine');
-    if (routineCb) routineCb.checked = Boolean(item.routine);
+
+    setReminderModeToggle(getReminderMode(item));
 
     const repeatsVal = item.repeats !== undefined ? Boolean(item.repeats) : true;
     const repeatsToggle = document.getElementById('reminder-repeats-toggle');
@@ -3258,11 +3744,16 @@ async function editItem(storeName, item) {
       document.getElementById('reminder-repeat-options')?.classList.toggle('hidden', !repeatsVal);
     }
 
+    const isDays = item.repeatMode === 'intervalDays' || item.repeatMode === 'days';
     const isMonthly = item.repeatMode === 'monthly';
-    setReminderRepeatMode(isMonthly ? 'monthly' : 'weekly');
-    const intervalVal = isMonthly
-      ? (item.monthsInterval || item.repeatInterval || 1)
-      : (item.weeksInterval || item.repeatInterval || 1);
+    const modeKey = isDays ? 'days' : (isMonthly ? 'monthly' : 'weekly');
+    setReminderRepeatMode(modeKey);
+
+    const intervalVal = isDays
+      ? (item.intervalDays || item.repeatInterval || 1)
+      : (isMonthly
+          ? (item.monthsInterval || item.repeatInterval || 1)
+          : (item.weeksInterval || item.repeatInterval || 1));
     if (document.getElementById('reminder-repeat-interval')) {
       document.getElementById('reminder-repeat-interval').value = intervalVal;
     }
@@ -3684,11 +4175,20 @@ async function showDayDetails(dayName, dateStr, allOrDayTasks, events, reminders
   activeDayModalDateStr = dateStr;
   const modal = document.getElementById('day-details-modal');
   const dateObj = targetDateObj ? parseLocalDate(targetDateObj) : parseLocalDate(dateStr);
+  const today = getTodayLocal();
+  const todayStr = toIsoDateStr(today);
 
   const [allTasks, allEvents, allReminders] = await Promise.all([
     Array.isArray(allOrDayTasks) ? Promise.resolve(allOrDayTasks) : getAll('tasks'),
     Array.isArray(events) ? Promise.resolve(events) : getAll('events').then(list => list.filter(ev => isEventOnDate(ev, dateObj))),
-    Array.isArray(reminders) ? Promise.resolve(reminders) : getAll('reminders').then(list => list.filter(r => isReminderOnDate(r, dateObj)))
+    Array.isArray(reminders) ? Promise.resolve(reminders) : getAll('reminders').then(list => list.filter(r => {
+      const mode = getReminderMode(r);
+      if (mode === 'alert') {
+        if (dateStr !== todayStr) return false;
+        return Boolean(getAlertStatusForToday(r, today));
+      }
+      return isReminderOnDate(r, dateObj);
+    }))
   ]);
 
   window._lastDayModalEvents = allEvents;
@@ -3734,14 +4234,37 @@ async function showDayDetails(dayName, dateStr, allOrDayTasks, events, reminders
     } else {
       html += '<div class="agenda-list">';
       allReminders.forEach(r => {
+        const remMode = getReminderMode(r);
+        if (remMode === 'alert') {
+          if (dateStr === todayStr) {
+            const st = getAlertStatusForToday(r, today);
+            if (st && st.visible) {
+              const checkedAttr = st.completedToday ? 'checked' : '';
+              const daysTxt = st.daysSince === 1 ? '1 day since' : `${st.daysSince} days since`;
+              html += `
+                <div class="occurrence-item ${st.completedToday ? 'completed' : ''}">
+                  <label class="occurrence-left">
+                    <input type="checkbox" ${checkedAttr} onchange="toggleReminderOccurrenceCompletion(${r.id}, '${todayStr}')">
+                    <span class="occurrence-label"><strong>${escapeHtml(r.title)}</strong> (${daysTxt}) <span class="alert-badge">Alert</span></span>
+                  </label>
+                </div>
+              `;
+            }
+          }
+          return;
+        }
+
         const occs = getReminderOccurrencesOnDate(r, dateObj);
         occs.forEach(occ => {
+          const isRoutineNotToday = remMode === 'routine' && occ.date !== todayStr;
           const checkedAttr = occ.completed ? 'checked' : '';
+          const disabledAttr = isRoutineNotToday ? 'disabled' : '';
+          const badgeHtml = remMode === 'routine' ? ' <span class="routine-badge">Routine</span>' : '';
           html += `
-            <div class="occurrence-item ${occ.completed ? 'completed' : ''}">
+            <div class="occurrence-item ${occ.completed ? 'completed' : ''} ${isRoutineNotToday ? 'disabled-day' : ''}">
               <label class="occurrence-left">
-                <input type="checkbox" ${checkedAttr} onchange="toggleReminderOccurrenceCompletion(${r.id}, '${escapeJsArg(occ.date)}')">
-                <span class="occurrence-label"><strong>${escapeHtml(r.title)}</strong> (${escapeHtml(r.aspect || 'Daily')})</span>
+                <input type="checkbox" ${checkedAttr} ${disabledAttr} onchange="toggleReminderOccurrenceCompletion(${r.id}, '${escapeJsArg(occ.date)}')">
+                <span class="occurrence-label"><strong>${escapeHtml(r.title)}</strong> (${escapeHtml(r.aspect || 'Daily')})${badgeHtml}</span>
               </label>
             </div>
           `;

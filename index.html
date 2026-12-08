@@ -504,21 +504,23 @@
               <input type="date" id="reminder-end-date" value="2051-10-15" required>
             </div>
           </div>
-          <div class="form-row-2col" style="align-items:center;">
-            <div class="form-group">
-              <label for="reminder-aspect-search">Aspect / List</label>
-              <div class="searchable-select-container">
-                <input type="text" id="reminder-aspect-search" placeholder="Type to search or select aspect..." autocomplete="off">
-                <input type="hidden" id="reminder-aspect" value="Daily">
-                <div id="reminder-aspect-results" class="search-results-dropdown hidden"></div>
-              </div>
+          <div class="form-group">
+            <label for="reminder-aspect-search">Aspect / List</label>
+            <div class="searchable-select-container">
+              <input type="text" id="reminder-aspect-search" placeholder="Type to search or select aspect..." autocomplete="off">
+              <input type="hidden" id="reminder-aspect" value="Daily">
+              <div id="reminder-aspect-results" class="search-results-dropdown hidden"></div>
             </div>
-            <div class="form-group" style="padding-top:18px;">
-              <label for="reminder-routine" class="checkbox-inline">
-                <input type="checkbox" id="reminder-routine">
-                <span>Routine</span>
-              </label>
+          </div>
+          <div class="form-group">
+            <label>Behavior Mode</label>
+            <input type="hidden" id="reminder-mode" value="reminder">
+            <div class="three-way-toggle" id="reminder-mode-toggle" role="radiogroup" aria-label="Reminder behavior mode">
+              <button type="button" class="three-way-option" data-mode="routine">Routine</button>
+              <button type="button" class="three-way-option active" data-mode="reminder">Reminder</button>
+              <button type="button" class="three-way-option" data-mode="alert">Alert</button>
             </div>
+            <span id="reminder-mode-hint" class="subtitle-caption" style="margin-top:6px;">Shows for today, this week, this month, and this quarter.</span>
           </div>
 
           <div class="form-group">
@@ -539,9 +541,15 @@
               <div class="repeat-every-row">
                 <input type="number" id="reminder-repeat-interval" min="1" value="1" class="repeat-interval-box">
                 <select id="reminder-repeat-unit" class="repeat-unit-select">
+                  <option value="days">days</option>
                   <option value="week">week</option>
                   <option value="month">month</option>
                 </select>
+              </div>
+
+              <!-- Days Repetition Info -->
+              <div id="days-repeat-panel" class="hidden" style="margin-top:10px;">
+                <span class="subtitle-caption">Repeats every N days starting from Start Date.</span>
               </div>
 
               <!-- Weekly Options -->
@@ -625,7 +633,7 @@
           <div class="form-group reminder-cadence-box">
             <label class="checkbox-inline" for="person-reminder-enabled">
               <input type="checkbox" id="person-reminder-enabled">
-              <span>Reminder</span>
+              <span>Reminder (Alert)</span>
             </label>
             <select id="person-reminder-days" class="compact-days-select" disabled>
               <option value="7">7 days</option>

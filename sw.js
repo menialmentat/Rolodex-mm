@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rolodex-pwa-v13';
+const CACHE_NAME = 'rolodex-pwa-v14';
 const ASSETS = [
   './',
   './index.html',
