@@ -624,6 +624,7 @@ body {
 }
 
 input[type="text"],
+input[type="email"],
 input[type="number"],
 input[type="date"],
 input[type="week"],
@@ -2030,33 +2031,91 @@ hr {
 }
 
 
-/* Three-Way Segmented Toggle (Routine / Reminder / Alert) */
-.three-way-toggle {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
+/* Three-State Pill Toggle (Routine / Reminder / Alert) with side description */
+.behavior-toggle-layout {
+  display: flex;
+  align-items: center;
+  gap: 14px;
   background-color: var(--surface-subtle);
   border: 1px solid var(--border-color);
-  border-radius: 999px;
-  padding: 3px;
-  gap: 3px;
+  border-radius: 16px;
+  padding: 10px 12px;
 }
 
-.three-way-option {
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
+.tri-pill-switch-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.tri-pill-switch {
+  position: relative;
+  width: 78px;
+  height: 32px;
+  border-radius: 999px;
+  background-color: var(--dark-elevated);
+  border: 1px solid var(--border-color);
+  padding: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  outline: none;
+}
+
+.tri-pill-zones {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  z-index: 2;
+}
+
+.tri-zone {
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+}
+
+.tri-pill-knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--mint) 0%, var(--mint-dark) 100%);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.2s ease;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.tri-pill-switch[data-state="routine"] .tri-pill-knob {
+  transform: translateX(0px);
+}
+
+.tri-pill-switch[data-state="reminder"] .tri-pill-knob {
+  transform: translateX(23px);
+  background: #f59e0b;
+}
+
+.tri-pill-switch[data-state="alert"] .tri-pill-knob {
+  transform: translateX(46px);
+  background: var(--danger);
+}
+
+.tri-pill-state-label {
   font-size: 12px;
   font-weight: 700;
-  padding: 8px 6px;
-  border-radius: 999px;
-  cursor: pointer;
-  transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+  color: var(--text-main);
+  letter-spacing: -0.1px;
 }
 
-.three-way-option.active {
-  background: linear-gradient(135deg, var(--mint) 0%, var(--mint-dark) 100%);
-  color: #ffffff;
-  box-shadow: 0 3px 10px var(--mint-soft);
+.behavior-desc-side {
+  flex: 1;
+  min-width: 0;
 }
 
 .alert-badge {

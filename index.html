@@ -515,12 +515,22 @@
           <div class="form-group">
             <label>Behavior Mode</label>
             <input type="hidden" id="reminder-mode" value="reminder">
-            <div class="three-way-toggle" id="reminder-mode-toggle" role="radiogroup" aria-label="Reminder behavior mode">
-              <button type="button" class="three-way-option" data-mode="routine">Routine</button>
-              <button type="button" class="three-way-option active" data-mode="reminder">Reminder</button>
-              <button type="button" class="three-way-option" data-mode="alert">Alert</button>
+            <div class="behavior-toggle-layout">
+              <div class="tri-pill-switch-col">
+                <button type="button" class="tri-pill-switch" id="reminder-mode-toggle" data-state="reminder" role="switch" aria-label="Cycle behavior mode: Routine, Reminder, Alert">
+                  <span class="tri-pill-zones">
+                    <span class="tri-zone" data-mode="routine" title="Routine"></span>
+                    <span class="tri-zone" data-mode="reminder" title="Reminder"></span>
+                    <span class="tri-zone" data-mode="alert" title="Alert"></span>
+                  </span>
+                  <span class="tri-pill-knob"></span>
+                </button>
+                <span id="reminder-mode-label" class="tri-pill-state-label">Reminder</span>
+              </div>
+              <div class="behavior-desc-side">
+                <span id="reminder-mode-hint" class="subtitle-caption" style="margin-top:0;">Shows for today, this week, this month, and this quarter.</span>
+              </div>
             </div>
-            <span id="reminder-mode-hint" class="subtitle-caption" style="margin-top:6px;">Shows for today, this week, this month, and this quarter.</span>
           </div>
 
           <div class="form-group">
@@ -670,6 +680,32 @@
         </form>
       </div>
     </div>
+    <!-- First Instance Profile Setup Modal -->
+    <div id="first-instance-modal" class="modal hidden">
+      <div class="modal-content modal-sm">
+        <div class="card-title-row">
+          <h2>Welcome to Rolodex</h2>
+          <span class="badge-mint">Profile</span>
+        </div>
+        <p class="text-muted" style="font-size:12px; margin-bottom:12px;">Enter your details to create your personal card under General.</p>
+        <form id="first-instance-form">
+          <div class="form-group">
+            <label for="onboard-first-name">First Name</label>
+            <input type="text" id="onboard-first-name" required placeholder="First name...">
+          </div>
+          <div class="form-group">
+            <label for="onboard-last-name">Last Name</label>
+            <input type="text" id="onboard-last-name" required placeholder="Last name...">
+          </div>
+          <div class="form-group">
+            <label for="onboard-email">Mail ID</label>
+            <input type="email" id="onboard-email" required placeholder="you@example.com">
+          </div>
+          <button type="submit" class="btn btn-mint">Save &amp; Continue</button>
+        </form>
+      </div>
+    </div>
+
   </div>
   <script src="app.js"></script>
 </body>

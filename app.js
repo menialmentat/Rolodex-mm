@@ -1,4 +1,4 @@
-// Rolodex PWA - Version 14 Codebase
+// Rolodex PWA - Version 15 Codebase
 const DB_NAME = 'RolodexDB';
 const DB_VERSION = 2;
 const BACKUP_FILENAME = 'rolodex_backup.json';
@@ -638,7 +638,7 @@ async function syncBidirectionalRelationships(sourcePerson, previousRelationship
         relName: reciprocalLabel
       });
       await saveItem('people', targetPerson);
-    } else if (!targetPerson.relationships[existingIdx].relName) {
+    } else if (!targetPerson.relationships[existingIdx].relName || targetPerson.relationships[existingIdx].relName === 'Related') {
       targetPerson.relationships[existingIdx].relName = reciprocalLabel;
       await saveItem('people', targetPerson);
     }
@@ -937,8 +937,55 @@ document.addEventListener('DOMContentLoaded', async () => {
   setupTabNavigation();
   setupEventListeners();
   await initBackupSystem();
+  await checkFirstInstanceSetup();
   renderAll();
 });
+
+async function checkFirstInstanceSetup() {
+  const onboarded = await getMeta('firstInstanceCompleted');
+  if (onboarded) return;
+  const existingPeople = await getAll('people');
+  if (existingPeople.length > 0) {
+    await setMeta('firstInstanceCompleted', true);
+    return;
+  }
+  document.getElementById('first-instance-modal')?.classList.remove('hidden');
+}
+
+async function handleFirstInstanceSubmit(e) {
+  e.preventDefault();
+  const firstName = document.getElementById('onboard-first-name')?.value.trim() || '';
+  const lastName = document.getElementById('onboard-last-name')?.value.trim() || '';
+  const email = document.getElementById('onboard-email')?.value.trim() || '';
+  if (!firstName || !lastName || !email) return;
+
+  const fullName = `${firstName} ${lastName} (Myself)`;
+  const people = await getAll('people');
+  const code = generateNextPersonCode(people);
+
+  if (!customPersonTypes.includes('General')) {
+    customPersonTypes.unshift('General');
+  }
+
+  const selfPerson = {
+    code,
+    name: fullName,
+    type: 'General',
+    photo: null,
+    phones: [],
+    emails: [email],
+    relationships: [],
+    reminderEnabled: false,
+    reminderDays: 30,
+    notes: '',
+    notesList: []
+  };
+
+  await saveItem('people', selfPerson);
+  await setMeta('firstInstanceCompleted', true);
+  document.getElementById('first-instance-modal')?.classList.add('hidden');
+  renderAll();
+}
 
 function registerServiceWorker() {
   if ('serviceWorker' in navigator) {
@@ -1104,12 +1151,24 @@ function setupEventListeners() {
     }
   });
 
-  // Three-way toggle for Reminder Mode (Routine / Reminder / Alert)
-  document.querySelectorAll('#reminder-mode-toggle .three-way-option').forEach(btn => {
-    btn.addEventListener('click', () => {
-      setReminderModeToggle(btn.dataset.mode);
+  // Three-state pill toggle for Reminder Mode (Routine / Reminder / Alert)
+  const triToggleBtn = document.getElementById('reminder-mode-toggle');
+  if (triToggleBtn) {
+    triToggleBtn.querySelectorAll('.tri-zone').forEach(zone => {
+      zone.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setReminderModeToggle(zone.dataset.mode);
+      });
     });
-  });
+    triToggleBtn.addEventListener('click', () => {
+      const order = ['routine', 'reminder', 'alert'];
+      const cur = document.getElementById('reminder-mode')?.value || 'reminder';
+      const next = order[(order.indexOf(cur) + 1) % order.length];
+      setReminderModeToggle(next);
+    });
+  }
+
+  document.getElementById('first-instance-form')?.addEventListener('submit', handleFirstInstanceSubmit);
 
   // People modal controls
   document.getElementById('toggle-person-form-btn')?.addEventListener('click', () => {
@@ -1290,9 +1349,13 @@ function setReminderModeToggle(mode) {
   const hiddenEl = document.getElementById('reminder-mode');
   if (hiddenEl) hiddenEl.value = validMode;
 
-  document.querySelectorAll('#reminder-mode-toggle .three-way-option').forEach(btn => {
-    btn.classList.toggle('active', btn.dataset.mode === validMode);
-  });
+  const toggleBtn = document.getElementById('reminder-mode-toggle');
+  if (toggleBtn) toggleBtn.setAttribute('data-state', validMode);
+
+  const labelEl = document.getElementById('reminder-mode-label');
+  if (labelEl) {
+    labelEl.textContent = validMode === 'routine' ? 'Routine' : (validMode === 'alert' ? 'Alert' : 'Reminder');
+  }
 
   const hintEl = document.getElementById('reminder-mode-hint');
   if (hintEl) {
@@ -2860,9 +2923,21 @@ async function renderPeople() {
       topBadgesRow.appendChild(scoreBadge);
     }
 
-    const primaryRel = (Array.isArray(p.relationships) && p.relationships.length && p.relationships[0].relName)
+    let resolvedRelLabel = (Array.isArray(p.relationships) && p.relationships.length && p.relationships[0].relName)
       ? p.relationships[0].relName
-      : (p.type || 'General');
+      : '';
+    if (!resolvedRelLabel) {
+      const incomingOwner = people.find(other =>
+        String(other.id) !== String(p.id) &&
+        Array.isArray(other.relationships) &&
+        other.relationships.some(r => String(r.targetId) === String(p.id))
+      );
+      if (incomingOwner) {
+        const incRel = incomingOwner.relationships.find(r => String(r.targetId) === String(p.id));
+        resolvedRelLabel = getInverseRelationshipLabel(incRel.relName, incomingOwner, p);
+      }
+    }
+    const primaryRel = resolvedRelLabel || (p.type || 'General');
     const relBadge = document.createElement('span');
     relBadge.className = 'person-rel-badge';
     relBadge.textContent = primaryRel;
@@ -3372,6 +3447,20 @@ async function enterDirectPersonEdit(personId) {
   const p = people.find(item => item.id == personId);
   if (!p) return;
   isPersonDetailEditing = true;
+  const mergedRels = Array.isArray(p.relationships) ? p.relationships.map(r => ({ ...r })) : [];
+  const seenTargets = new Set(mergedRels.map(r => String(r.targetId)));
+  people.forEach(other => {
+    if (String(other.id) === String(p.id) || !Array.isArray(other.relationships)) return;
+    const incoming = other.relationships.find(r => String(r.targetId) === String(p.id));
+    if (incoming && !seenTargets.has(String(other.id))) {
+      seenTargets.add(String(other.id));
+      mergedRels.push({
+        targetId: String(other.id),
+        relName: getInverseRelationshipLabel(incoming.relName, other, p)
+      });
+    }
+  });
+
   personEditDraft = {
     name: p.name || '',
     type: p.type || 'General',
@@ -3380,7 +3469,7 @@ async function enterDirectPersonEdit(personId) {
     reminderDays: p.reminderDays || 30,
     phones: Array.isArray(p.phones) ? [...p.phones] : [],
     emails: Array.isArray(p.emails) ? [...p.emails] : [],
-    relationships: Array.isArray(p.relationships) ? p.relationships.map(r => ({ ...r })) : [],
+    relationships: mergedRels,
     notesList: normalizePersonNotes(p)
   };
   showPersonDetails(p, people, tasks, events, reminders);
