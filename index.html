@@ -18,7 +18,7 @@
       <div class="header-top-row">
         <div class="brand-lockup">
           <span class="brand-dot"></span>
-          <h1 class="app-title">Rolodex</h1>
+          <h1 id="app-header-title" class="app-title">Rolodex</h1>
         </div>
         <button id="settings-btn" class="icon-btn" title="Settings" aria-label="Settings">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -204,7 +204,7 @@
 
         <div class="card">
           <div class="card-title-row">
-            <h3 id="journal-selected-day-heading" class="journal-section-heading" style="margin-bottom:0;">Today</h3>
+            <h3 id="journal-selected-day-heading" class="journal-section-heading" style="margin-bottom:0;">Journal Entries</h3>
             <div class="title-action-group">
               <button type="button" class="paperclip-btn" data-csv-target="journal" title="Import / Export Journal CSV" aria-label="Import Journal CSV">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
@@ -214,7 +214,9 @@
           </div>
           <div id="journal-quick-form" class="hidden" style="margin-bottom:14px; padding-bottom:12px; border-bottom:1px solid var(--border-color);">
             <input type="text" id="journal-quick-label" placeholder="Label (e.g., General, Health, Work)..." style="margin-bottom:8px;">
-            <textarea id="journal-quick-text" rows="2" placeholder="Write a timeline entry..." style="margin-bottom:8px;"></textarea>
+            <div class="mention-input-wrap" style="margin-bottom:8px;">
+              <textarea id="journal-quick-text" rows="2" placeholder="Write a timeline entry... (type @ to tag a person)"></textarea>
+            </div>
             <div style="display:flex; gap:8px;">
               <button type="button" id="journal-quick-save-btn" class="btn btn-mint btn-sm">Save Entry</button>
               <button type="button" id="journal-quick-cancel-btn" class="btn btn-secondary btn-sm">Cancel</button>
@@ -281,6 +283,20 @@
         <h2>Settings &amp; Backup</h2>
 
         <div class="settings-section">
+          <h3>App Name &amp; Description</h3>
+          <div class="form-group" style="margin-bottom:8px;">
+            <label for="settings-app-name">App Name</label>
+            <input type="text" id="settings-app-name" placeholder="Rolodex" maxlength="40">
+          </div>
+          <div class="form-group" style="margin-bottom:8px;">
+            <label for="settings-app-desc">Description</label>
+            <input type="text" id="settings-app-desc" placeholder="Personal Workspace & Timeline" maxlength="80">
+          </div>
+          <button type="button" id="save-app-identity-btn" class="btn btn-mint btn-sm">Save App Details</button>
+        </div>
+        <hr>
+
+        <div class="settings-section">
           <h3>Appearance Theme</h3>
           <div id="theme-options-grid" class="theme-options-grid"></div>
         </div>
@@ -304,7 +320,7 @@
       <div class="modal-content modal-sm">
         <span class="close-modal" id="close-share-backup-modal">&times;</span>
         <h3>Share Backup</h3>
-        <p class="text-muted" style="font-size:12px; margin-top:4px;">Choose how to share your Rolodex backup file or data:</p>
+        <p class="text-muted" style="font-size:12px; margin-top:4px;">Choose how to share your backup file or data:</p>
         <div class="action-modal-buttons">
           <button type="button" id="share-option-system-btn" class="btn btn-mint">System Share Sheet</button>
           <button type="button" id="share-option-download-btn" class="btn btn-secondary">Download Backup JSON</button>
@@ -680,11 +696,12 @@
         </form>
       </div>
     </div>
+
     <!-- First Instance Profile Setup Modal -->
     <div id="first-instance-modal" class="modal hidden">
       <div class="modal-content modal-sm">
         <div class="card-title-row">
-          <h2>Welcome to Rolodex</h2>
+          <h2>Welcome</h2>
           <span class="badge-mint">Profile</span>
         </div>
         <p class="text-muted" style="font-size:12px; margin-bottom:12px;">Enter your details to create your personal card under General.</p>
