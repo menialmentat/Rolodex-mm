@@ -336,6 +336,7 @@
       <div class="modal-content modal-sm">
         <h3 id="action-modal-title">Item Options</h3>
         <div class="action-modal-buttons">
+          <button type="button" id="action-create-event-btn" class="btn btn-mint hidden">Create Event</button>
           <button type="button" id="action-edit-btn" class="btn btn-mint">Edit</button>
           <button type="button" id="action-duplicate-btn" class="btn btn-secondary hidden">Duplicate</button>
           <button type="button" id="action-delete-btn" class="btn btn-danger">Delete</button>
@@ -697,14 +698,25 @@
         </form>
       </div>
     </div>
-    <!-- First Instance Profile Setup Modal -->
-    <div id="first-instance-modal" class="modal hidden">
-      <div class="modal-content modal-sm">
+    <!-- Full-Screen Welcome Splash Overlay -->
+    <div id="welcome-splash-screen" class="fullscreen-overlay-screen hidden">
+      <div class="fullscreen-overlay-inner">
+        <div class="welcome-splash-badge">
+          <span class="brand-dot" style="width:14px;height:14px;"></span>
+        </div>
+        <h1 id="welcome-splash-title" class="welcome-splash-title">Welcome back</h1>
+        <p id="welcome-splash-subtitle" class="welcome-splash-sub">Preparing your workspace...</p>
+      </div>
+    </div>
+
+    <!-- Full-Screen First Instance Profile Setup -->
+    <div id="first-instance-modal" class="fullscreen-overlay-screen hidden">
+      <div class="fullscreen-setup-card">
         <div class="card-title-row">
-          <h2 id="onboard-welcome-heading">Welcome to Rolodex</h2>
+          <h2 id="onboard-welcome-heading" style="font-size:20px;">Welcome to Rolodex</h2>
           <span class="badge-mint">Profile</span>
         </div>
-        <p class="text-muted" style="font-size:12px; margin-bottom:12px;">Enter your details to create your personal card under General.</p>
+        <p class="text-muted" style="font-size:13px; margin-bottom:16px;">Enter your name and email to personalize your workspace and create your profile card.</p>
         <form id="first-instance-form">
           <div class="form-group">
             <label for="onboard-first-name">First Name</label>
@@ -718,7 +730,7 @@
             <label for="onboard-email">Mail ID</label>
             <input type="email" id="onboard-email" required placeholder="you@example.com">
           </div>
-          <button type="submit" class="btn btn-mint">Save &amp; Continue</button>
+          <button type="submit" class="btn btn-mint" style="margin-top:8px;">Save &amp; Continue</button>
         </form>
       </div>
     </div>

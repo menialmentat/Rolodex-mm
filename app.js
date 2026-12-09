@@ -1,4 +1,4 @@
-// Rolodex PWA - Version 16 Codebase
+// Rolodex PWA - Version 36 Codebase
 const DB_NAME = 'RolodexDB';
 const DB_VERSION = 2;
 const BACKUP_FILENAME = 'rolodex_backup.json';
@@ -58,7 +58,7 @@ let activeTab = 'home';
 let currentWeekOffset = 0;
 let currentQuarterOffset = 0;
 let currentProject = 'All';
-let currentAspect = 'Daily';
+let currentAspect = 'All';
 let showReminderSummary = false;
 let dayViewShowReminders = false;
 let activeDayModalDateStr = null;
@@ -962,14 +962,51 @@ document.addEventListener('DOMContentLoaded', async () => {
   renderAll();
 });
 
+function showWelcomeSplashFor3Seconds(userName) {
+  return new Promise((resolve) => {
+    const splash = document.getElementById('welcome-splash-screen');
+    const titleEl = document.getElementById('welcome-splash-title');
+    const subEl = document.getElementById('welcome-splash-subtitle');
+    if (!splash) return resolve();
+
+    const cleanName = String(userName || '').replace(/\s*\(Myself\)\s*$/i, '').trim();
+    if (titleEl) {
+      titleEl.textContent = cleanName ? `Welcome, ${cleanName}!` : `Welcome to ${appName}`;
+    }
+    if (subEl) {
+      subEl.textContent = appDescription || DEFAULT_APP_DESC;
+    }
+    splash.classList.remove('hidden');
+    setTimeout(() => {
+      splash.classList.add('hidden');
+      resolve();
+    }, 3000);
+  });
+}
+
 async function checkFirstInstanceSetup() {
   const onboarded = await getMeta('firstInstanceCompleted');
-  if (onboarded) return;
+  let userDisplayName = await getMeta('userDisplayName');
   const existingPeople = await getAll('people');
-  if (existingPeople.length > 0) {
-    await setMeta('firstInstanceCompleted', true);
+
+  if (!userDisplayName && existingPeople.length > 0) {
+    const myselfCard = existingPeople.find(p => /\(Myself\)/i.test(p.name || '')) || existingPeople[0];
+    if (myselfCard && myselfCard.name) {
+      userDisplayName = myselfCard.name.replace(/\s*\(Myself\)\s*$/i, '').trim();
+      await setMeta('userDisplayName', userDisplayName);
+    }
+  }
+
+  if (onboarded || existingPeople.length > 0) {
+    if (!onboarded) await setMeta('firstInstanceCompleted', true);
+    if (userDisplayName) {
+      await showWelcomeSplashFor3Seconds(userDisplayName);
+    } else {
+      document.getElementById('first-instance-modal')?.classList.remove('hidden');
+    }
     return;
   }
+
   document.getElementById('first-instance-modal')?.classList.remove('hidden');
 }
 
@@ -980,7 +1017,8 @@ async function handleFirstInstanceSubmit(e) {
   const email = document.getElementById('onboard-email')?.value.trim() || '';
   if (!firstName || !lastName || !email) return;
 
-  const fullName = `${firstName} ${lastName} (Myself)`;
+  const cleanDisplayName = `${firstName} ${lastName}`.trim();
+  const fullName = `${cleanDisplayName} (Myself)`;
   const people = await getAll('people');
   const code = generateNextPersonCode(people);
 
@@ -1004,8 +1042,10 @@ async function handleFirstInstanceSubmit(e) {
 
   await saveItem('people', selfPerson);
   await setMeta('firstInstanceCompleted', true);
+  await setMeta('userDisplayName', cleanDisplayName);
   document.getElementById('first-instance-modal')?.classList.add('hidden');
   renderAll();
+  await showWelcomeSplashFor3Seconds(cleanDisplayName);
 }
 
 function registerServiceWorker() {
@@ -1376,6 +1416,7 @@ function setupEventListeners() {
   document.getElementById('action-cancel-btn').addEventListener('click', () => {
     document.getElementById('action-modal').classList.add('hidden');
   });
+  document.getElementById('action-create-event-btn')?.addEventListener('click', handleLongPressCreateEvent);
   document.getElementById('action-duplicate-btn').addEventListener('click', handleLongPressDuplicate);
   document.getElementById('action-delete-btn').addEventListener('click', handleLongPressDelete);
   document.getElementById('action-edit-btn').addEventListener('click', handleLongPressEdit);
@@ -2272,7 +2313,7 @@ function resetReminderForm() {
     document.getElementById('monthly-weekday-select').value = String(todayObj.getDay());
   }
   document.querySelectorAll('.day-chip').forEach(c => c.classList.remove('selected'));
-  setDropdownValue('reminder-aspect-search', 'reminder-aspect', currentAspect || customAspects[0] || 'Daily');
+  setDropdownValue('reminder-aspect-search', 'reminder-aspect', (currentAspect && currentAspect !== 'All') ? currentAspect : (customAspects[0] || 'Daily'));
 }
 
 function generateReminderOccurrences(reminder) {
@@ -3801,8 +3842,23 @@ function openActionModal(storeName, item) {
   };
   document.getElementById('action-modal-title').textContent =
     titleMap[storeName] || `Manage ${storeName.slice(0, -1)}`;
+  document.getElementById('action-create-event-btn')?.classList.toggle('hidden', storeName !== 'people');
   document.getElementById('action-duplicate-btn')?.classList.toggle('hidden', storeName !== 'reminders');
   document.getElementById('action-modal').classList.remove('hidden');
+}
+
+function handleLongPressCreateEvent() {
+  if (!selectedLongPressItem || selectedLongPressItem.storeName !== 'people') return;
+  const person = selectedLongPressItem.item;
+  document.getElementById('action-modal').classList.add('hidden');
+  selectedLongPressItem = null;
+
+  resetEventForm();
+  if (person && person.name) {
+    selectedEventPersons = [person.name];
+    renderEventPersonTags();
+  }
+  document.getElementById('event-modal')?.classList.remove('hidden');
 }
 
 async function handleLongPressDuplicate() {
@@ -3863,7 +3919,16 @@ function handleLongPressEdit() {
   if (storeName === 'dayLogs') {
     if (activeTab === 'journal') {
       journalSelectedDateStr = item.date;
-      renderJournal();
+      renderJournal().then(() => {
+        const cards = document.querySelectorAll('#journal-timeline-container .journal-entry-card');
+        for (const c of cards) {
+          if (c.textContent && c.textContent.includes(item.text)) {
+            openInlineJournalEntryEditor(c, item);
+            break;
+          }
+        }
+      });
+      return;
     }
     openNewDayLogInput(item.text, item.id, item.date, item.label || '');
     return;
@@ -4021,6 +4086,16 @@ async function applyBackupPayload(data) {
   for (const store of ['tasks', 'events', 'reminders', 'people']) {
     if (Array.isArray(data[store])) {
       for (const item of data[store]) await saveItem(store, item);
+    }
+  }
+  if (Array.isArray(data.people) && data.people.length > 0) {
+    const myselfCard = data.people.find(p => /\(Myself\)/i.test(p.name || '')) || data.people[0];
+    if (myselfCard && myselfCard.name) {
+      const cleanName = myselfCard.name.replace(/\s*\(Myself\)\s*$/i, '').trim();
+      if (cleanName) {
+        await setMeta('userDisplayName', cleanName);
+        await setMeta('firstInstanceCompleted', true);
+      }
     }
   }
   if (Array.isArray(data.dayLogs)) {
@@ -4263,11 +4338,88 @@ function renderEventPersonTags() {
 
 
 // --- @MENTION SEARCH & PERSON NOTES SYNC ---
+function extractMentionsFromText(text) {
+  if (!text) return [];
+  const people = (window.cachedPeople || [])
+    .filter(p => p && p.name)
+    .sort((a, b) => b.name.length - a.name.length);
+  const found = [];
+  const lower = text.toLowerCase();
+
+  for (const p of people) {
+    const token = `@${p.name}`;
+    const tokenLower = token.toLowerCase();
+    let idx = 0;
+    while ((idx = lower.indexOf(tokenLower, idx)) !== -1) {
+      const beforeOk = idx === 0 || /\s/.test(text[idx - 1]);
+      const afterChar = text[idx + token.length] || '';
+      const afterOk = afterChar === '' || /[\s.,!?;:()\[\]]/.test(afterChar);
+      if (beforeOk && afterOk) {
+        found.push(text.slice(idx, idx + token.length));
+      }
+      idx += token.length;
+    }
+  }
+
+  // Also capture single-token @mentions separated by space
+  const singleRegex = /(?:^|\s)(@[A-Za-z0-9_.'-]+)(?=\s|$)/g;
+  let m;
+  while ((m = singleRegex.exec(text)) !== null) {
+    if (!found.some(f => f.toLowerCase() === m[1].toLowerCase())) {
+      found.push(m[1]);
+    }
+  }
+  return found;
+}
+
 function formatTextWithMentionHighlights(text) {
-  const escaped = escapeHtml(text || '');
-  return escaped.replace(/(^|\s)(@[A-Za-z0-9_.'-]+(?:\s+[A-Za-z0-9_.'-]+)?)/g, (match, prefix, tag) => {
-    return `${prefix}<span class="mention-tag-pill">${tag}</span>`;
-  });
+  const raw = String(text || '');
+  const people = (window.cachedPeople || [])
+    .filter(p => p && p.name)
+    .sort((a, b) => b.name.length - a.name.length);
+
+  if (!raw.includes('@')) return escapeHtml(raw);
+
+  // Build non-overlapping ranges of matched @Person Name (terminated by space/punctuation/end)
+  const ranges = [];
+  const lower = raw.toLowerCase();
+
+  for (const p of people) {
+    const needle = `@${p.name.toLowerCase()}`;
+    let pos = 0;
+    while ((pos = lower.indexOf(needle, pos)) !== -1) {
+      const end = pos + needle.length;
+      const beforeOk = pos === 0 || /\s/.test(raw[pos - 1]);
+      const afterChar = raw[end] || '';
+      const afterOk = afterChar === '' || /[\s.,!?;:()\[\]]/.test(afterChar);
+      if (beforeOk && afterOk && !ranges.some(r => pos < r.end && end > r.start)) {
+        ranges.push({ start: pos, end });
+      }
+      pos = end;
+    }
+  }
+
+  // Fallback for any other @token separated by space
+  const tokenRegex = /(?:^|\s)(@[A-Za-z0-9_.'-]+)(?=\s|$)/g;
+  let m;
+  while ((m = tokenRegex.exec(raw)) !== null) {
+    const start = m.index + (m[0].length - m[1].length);
+    const end = start + m[1].length;
+    if (!ranges.some(r => start < r.end && end > r.start)) {
+      ranges.push({ start, end });
+    }
+  }
+
+  ranges.sort((a, b) => a.start - b.start);
+  let out = '';
+  let cursor = 0;
+  for (const r of ranges) {
+    out += escapeHtml(raw.slice(cursor, r.start));
+    out += `<span class="mention-tag-pill">${escapeHtml(raw.slice(r.start, r.end))}</span>`;
+    cursor = r.end;
+  }
+  out += escapeHtml(raw.slice(cursor));
+  return out;
 }
 
 function attachAtMentionAutocomplete(textareaEl, dropdownEl) {
@@ -4285,23 +4437,37 @@ function attachAtMentionAutocomplete(textareaEl, dropdownEl) {
       return;
     }
 
-    const query = match[1].toLowerCase().trim();
+    const rawAfterAt = match[1];
     const people = window.cachedPeople || [];
+
+    // The moment user enters a space after a matching person name (or single word without multi-word match), separate & close dropdown
+    if (/\s$/.test(rawAfterAt)) {
+      const typedTrimmed = rawAfterAt.trim().toLowerCase();
+      const exactPerson = people.find(p => (p.name || '').toLowerCase() === typedTrimmed);
+      const hasMultiWordMatch = people.some(p => (p.name || '').toLowerCase().startsWith(rawAfterAt.toLowerCase()));
+      if (exactPerson || !hasMultiWordMatch) {
+        hideDropdown();
+        return;
+      }
+    }
+
+    const query = rawAfterAt.toLowerCase().trim();
     const filtered = people.filter(p =>
       (p.name || '').toLowerCase().includes(query) ||
       (p.code || '').toLowerCase().includes(query)
     ).slice(0, 8);
 
     if (!filtered.length) {
-      dropdownEl.innerHTML = '<div class="mention-item text-muted">No matching person</div>';
-    } else {
-      dropdownEl.innerHTML = filtered.map(p => `
-        <div class="mention-item" data-person-name="${escapeHtml(p.name)}">
-          <span><strong>@${escapeHtml(p.name)}</strong></span>
-          <span class="text-muted" style="font-size:11px;">${escapeHtml(p.code || '')}</span>
-        </div>
-      `).join('');
+      hideDropdown();
+      return;
     }
+
+    dropdownEl.innerHTML = filtered.map(p => `
+      <div class="mention-item" data-person-name="${escapeHtml(p.name)}">
+        <span><strong>@${escapeHtml(p.name)}</strong></span>
+        <span class="text-muted" style="font-size:11px;">${escapeHtml(p.code || '')}</span>
+      </div>
+    `).join('');
 
     dropdownEl.querySelectorAll('.mention-item[data-person-name]').forEach(itemEl => {
       itemEl.addEventListener('mousedown', (ev) => {
@@ -4411,6 +4577,9 @@ function renderDayLogEntriesList(dateStr, entries) {
       </div>
       <div>${formatTextWithMentionHighlights(entry.text)}</div>
     `;
+    row.addEventListener('click', () => {
+      openNewDayLogInput(entry.text, entry.id, dateStr, entry.label || 'General');
+    });
     addLongPressHandler(row, () => {
       openActionModal('dayLogs', {
         id: entry.id,
@@ -4505,7 +4674,20 @@ async function showDayDetails(dayName, dateStr, allOrDayTasks, events, reminders
   const entries = normalizeDayLogEntries(dayLog);
   editingLogContext = null;
 
-  let html = '';
+  let html = `
+    <div id="day-log-top-edit-container" class="day-log-top-edit-box hidden">
+      <h4 style="margin-bottom:6px; color:var(--mint-dark);">Edit Log Entry</h4>
+      <input type="text" id="day-log-top-label-input" placeholder="Custom label (e.g. Work, Health, Reflection)...">
+      <div class="mention-textarea-wrap">
+        <textarea id="day-log-top-input" class="day-log-textarea" placeholder="Edit log entry... (type @ to tag someone)"></textarea>
+        <div id="day-log-top-mention-dropdown" class="mention-dropdown hidden"></div>
+      </div>
+      <div class="day-log-actions">
+        <button type="button" id="save-day-log-top-btn" class="btn btn-primary btn-sm" onclick="saveTopDayLogEdit('${dateStr}')">Update Log</button>
+        <button type="button" id="cancel-day-log-top-btn" class="btn btn-secondary btn-sm" onclick="cancelDayLogEdit()">Cancel</button>
+      </div>
+    </div>
+  `;
 
   if (dayViewShowReminders) {
     html += `<h4>Reminders</h4>`;
@@ -4587,12 +4769,32 @@ async function showDayDetails(dayName, dateStr, allOrDayTasks, events, reminders
     document.getElementById('day-log-input'),
     document.getElementById('day-log-mention-dropdown')
   );
+  attachAtMentionAutocomplete(
+    document.getElementById('day-log-top-input'),
+    document.getElementById('day-log-top-mention-dropdown')
+  );
   renderDayLogEntriesList(dateStr, entries);
   modal.classList.remove('hidden');
 }
 
 function openNewDayLogInput(prefillText = '', logId = null, dateStr = null, prefillLabel = '') {
   editingLogContext = logId && dateStr ? { id: logId, date: dateStr } : null;
+  const topBox = document.getElementById('day-log-top-edit-container');
+  const topLabel = document.getElementById('day-log-top-label-input');
+  const topInput = document.getElementById('day-log-top-input');
+  const modalBody = document.getElementById('day-modal-body');
+  const modalContent = document.querySelector('#day-details-modal .modal-content');
+
+  if (editingLogContext && topBox && topInput) {
+    if (topLabel) topLabel.value = prefillLabel || '';
+    topInput.value = prefillText;
+    topBox.classList.remove('hidden');
+    if (modalBody) modalBody.scrollTop = 0;
+    if (modalContent) modalContent.scrollTop = 0;
+    topInput.focus();
+    return;
+  }
+
   const form = document.getElementById('day-log-edit-form');
   const labelInput = document.getElementById('day-log-label-input');
   const input = document.getElementById('day-log-input');
@@ -4608,11 +4810,45 @@ function openNewDayLogInput(prefillText = '', logId = null, dateStr = null, pref
 
 function cancelDayLogEdit() {
   editingLogContext = null;
+  const topBox = document.getElementById('day-log-top-edit-container');
+  const topLabel = document.getElementById('day-log-top-label-input');
+  const topInput = document.getElementById('day-log-top-input');
+  if (topBox) topBox.classList.add('hidden');
+  if (topLabel) topLabel.value = '';
+  if (topInput) topInput.value = '';
+
   const labelInput = document.getElementById('day-log-label-input');
   const input = document.getElementById('day-log-input');
   if (labelInput) labelInput.value = '';
   if (input) input.value = '';
   document.getElementById('cancel-day-log-btn')?.classList.add('hidden');
+}
+
+async function saveTopDayLogEdit(dateStr) {
+  if (!editingLogContext || editingLogContext.date !== dateStr) return;
+  const topLabel = document.getElementById('day-log-top-label-input');
+  const topInput = document.getElementById('day-log-top-input');
+  const label = (topLabel && topLabel.value.trim()) ? topLabel.value.trim() : 'General';
+  const text = topInput ? topInput.value.trim() : '';
+  if (!text) return;
+
+  const existing = await getDayLog(dateStr);
+  const entries = normalizeDayLogEntries(existing);
+  const idx = entries.findIndex(entry => entry.id === editingLogContext.id);
+  if (idx !== -1) {
+    entries[idx] = { ...entries[idx], text, label, updatedAt: Date.now() };
+  }
+
+  const secDateKey = getSecondaryCalendarKey(parseLocalDate(dateStr));
+  await putDayLogRecord({ date: dateStr, secDateKey, entries });
+  await syncTaggedPeopleNotesFromLog(dateStr, text);
+
+  cancelDayLogEdit();
+  if (document.getElementById('day-log-entries-list')) {
+    renderDayLogEntriesList(dateStr, entries);
+  }
+  renderPeople();
+  renderJournal();
 }
 
 function putDayLogRecord(record) {
@@ -4775,6 +5011,8 @@ async function renderJournal() {
     return;
   }
 
+  window.cachedPeople = await getAll('people');
+
   allEntries.forEach(en => {
     const entryDateObj = parseLocalDate(en.date);
     const formattedDate = entryDateObj
@@ -4790,6 +5028,11 @@ async function renderJournal() {
       </div>
     `;
     const cardEl = itemEl.querySelector('.journal-entry-card');
+    cardEl.addEventListener('click', (ev) => {
+      if (cardEl.dataset.editing === '1') return;
+      if (ev.target.closest('input, textarea, button')) return;
+      openInlineJournalEntryEditor(cardEl, en);
+    });
     addLongPressHandler(cardEl, () => {
       openActionModal('dayLogs', {
         id: en.id,
@@ -4799,6 +5042,79 @@ async function renderJournal() {
       });
     });
     timelineEl.appendChild(itemEl);
+  });
+}
+
+function stripMentionTokensFromText(text, lockedMentions) {
+  let result = String(text || '');
+  for (const tag of lockedMentions) {
+    const escapedTag = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    result = result.replace(new RegExp(`(?:^|\\s)${escapedTag}(?=\\s|$|[.,!?;:])`, 'gi'), ' ');
+  }
+  return result.replace(/\s{2,}/g, ' ').trim();
+}
+
+function openInlineJournalEntryEditor(cardEl, entry) {
+  if (!cardEl || !entry) return;
+  cardEl.dataset.editing = '1';
+
+  const lockedMentions = extractMentionsFromText(entry.text);
+  const editableBodyText = lockedMentions.length > 0
+    ? stripMentionTokensFromText(entry.text, lockedMentions)
+    : entry.text;
+
+  const lockedBarHtml = lockedMentions.length > 0
+    ? `<div class="journal-locked-mentions-bar">
+         <span>Tagged (locked):</span>
+         ${lockedMentions.map(tag => `<span class="mention-tag-pill">${escapeHtml(tag)}</span>`).join('')}
+       </div>`
+    : '';
+
+  cardEl.innerHTML = `
+    <div class="journal-inline-edit-box">
+      <input type="text" class="j-inline-label" value="${escapeHtml(entry.label || 'General')}" placeholder="Label...">
+      ${lockedBarHtml}
+      <textarea class="j-inline-text" rows="3" placeholder="Edit entry text...">${escapeHtml(editableBodyText)}</textarea>
+      <div style="display:flex; gap:8px;">
+        <button type="button" class="btn btn-mint btn-sm j-inline-save">Save</button>
+        <button type="button" class="btn btn-secondary btn-sm j-inline-cancel">Cancel</button>
+      </div>
+    </div>
+  `;
+
+  const labelInput = cardEl.querySelector('.j-inline-label');
+  const textInput = cardEl.querySelector('.j-inline-text');
+  const saveBtn = cardEl.querySelector('.j-inline-save');
+  const cancelBtn = cardEl.querySelector('.j-inline-cancel');
+
+  textInput?.focus();
+
+  cancelBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    renderJournal();
+  });
+
+  saveBtn?.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const newLabel = (labelInput && labelInput.value.trim()) ? labelInput.value.trim() : 'General';
+    // Strip any newly typed @ tags so tagged person names cannot be changed
+    const rawBody = (textInput ? textInput.value : '').replace(/@[A-Za-z0-9_.'-]+/g, '').replace(/\s{2,}/g, ' ').trim();
+    const finalText = lockedMentions.length > 0
+      ? (rawBody ? `${lockedMentions.join(' ')} ${rawBody}` : lockedMentions.join(' '))
+      : rawBody;
+    if (!finalText) return;
+
+    const existing = await getDayLog(entry.date);
+    const entries = normalizeDayLogEntries(existing);
+    const idx = entries.findIndex(item => item.id === entry.id);
+    if (idx !== -1) {
+      entries[idx] = { ...entries[idx], label: newLabel, text: finalText, updatedAt: Date.now() };
+    }
+    const secDateKey = getSecondaryCalendarKey(parseLocalDate(entry.date));
+    await putDayLogRecord({ date: entry.date, secDateKey, entries });
+    await syncTaggedPeopleNotesFromLog(entry.date, finalText);
+    renderPeople();
+    renderJournal();
   });
 }
 
