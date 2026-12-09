@@ -1,4 +1,4 @@
- :root,
+:root,
 [data-theme="mint"] {
   --dark-surface: #161b1d;
   --dark-elevated: #22292c;
@@ -831,7 +831,7 @@ input:focus, select:focus, textarea:focus {
   margin-top: 2px;
 }
 
-/* Dark Search Banner (People) */
+/* Dark Search Banner (People & Journal) */
 .dark-search-banner {
   background-color: var(--dark-surface);
   border: 1px solid var(--border-color);
@@ -908,47 +908,6 @@ input:focus, select:focus, textarea:focus {
   font-weight: 700;
 }
 
-.person-rba-row {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin-top: 5px;
-}
-
-.rba-circle {
-  width: 19px;
-  height: 19px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 10px;
-  font-weight: 800;
-  line-height: 1;
-  background-color: var(--pill-off-bg);
-  color: var(--text-muted);
-  border: 1px solid var(--border-color);
-  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-}
-
-.rba-circle.active-r {
-  background-color: #3b82f6;
-  border-color: #2563eb;
-  color: #ffffff;
-}
-
-.rba-circle.active-b {
-  background-color: #f59e0b;
-  border-color: #d97706;
-  color: #ffffff;
-}
-
-.rba-circle.active-a {
-  background-color: #ec4899;
-  border-color: #db2777;
-  color: #ffffff;
-}
-
 .person-right-actions {
   display: flex;
   flex-direction: column;
@@ -1016,7 +975,23 @@ input:focus, select:focus, textarea:focus {
   pointer-events: none;
 }
 
-/* Journal Timeline & Calendar Controls */
+/* Journal Dark Bar & Timeline */
+.journal-dark-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.journal-date-dark {
+  flex: 1;
+  background-color: var(--dark-elevated) !important;
+  border: 1px solid var(--border-color) !important;
+  color: #ffffff !important;
+  border-radius: 12px !important;
+  padding: 9px 12px !important;
+  color-scheme: dark;
+}
+
 .mint-icon-btn {
   width: 38px;
   height: 38px;
@@ -1029,6 +1004,10 @@ input:focus, select:focus, textarea:focus {
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
+}
+
+.journal-search-wrap {
+  margin-top: 10px;
 }
 
 .journal-week-strip {
@@ -1138,11 +1117,7 @@ input:focus, select:focus, textarea:focus {
   left: -68px;
   top: 10px;
   min-width: 56px;
-  max-width: 60px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 5px 7px;
+  padding: 5px 8px;
   border-radius: 999px;
   background-color: var(--dark-elevated);
   color: var(--mint);
@@ -1174,36 +1149,18 @@ input:focus, select:focus, textarea:focus {
   cursor: pointer;
 }
 
-.journal-timeline-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 4px;
-}
-
-.journal-timeline-date {
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--mint-dark);
-}
-
 .journal-timeline-time {
   font-size: 11px;
-  font-weight: 600;
-  color: var(--text-muted);
+  font-weight: 700;
+  color: var(--text-main);
+  margin-bottom: 4px;
 }
 
 .journal-entry-text {
   font-size: 13px;
-  color: var(--text-main);
+  color: var(--text-muted);
   white-space: pre-wrap;
   user-select: text;
-}
-
-.mention-tag-highlight {
-  color: var(--mint-dark);
-  font-weight: 700;
 }
 
 .journal-label-badge {
@@ -1213,47 +1170,6 @@ input:focus, select:focus, textarea:focus {
   font-weight: 700;
   padding: 2px 9px;
   border-radius: 999px;
-}
-
-/* Dynamic @Mention Autocomplete Dropdown */
-.mention-input-wrap {
-  position: relative;
-}
-
-.mention-autocomplete-dropdown {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: calc(100% + 4px);
-  max-height: 160px;
-  overflow-y: auto;
-  background: var(--card-bg);
-  color: var(--text-main);
-  border: 1px solid var(--mint-border);
-  border-radius: 12px;
-  box-shadow: var(--shadow-soft);
-  z-index: 1500;
-}
-
-.mention-option-item {
-  padding: 8px 12px;
-  font-size: 13px;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-bottom: 1px solid var(--border-color);
-}
-
-.mention-option-item:last-child {
-  border-bottom: none;
-}
-
-.mention-option-item:hover,
-.mention-option-item.active {
-  background-color: var(--mint-soft);
-  color: var(--mint-dark);
-  font-weight: 600;
 }
 
 /* Bottom Floating Navigation Dock */
@@ -1318,6 +1234,12 @@ input:focus, select:focus, textarea:focus {
   padding: 10px 12px;
 }
 
+.repeat-mode-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
 .day-toggle-bar {
   display: flex;
   gap: 6px;
@@ -1342,6 +1264,13 @@ input:focus, select:focus, textarea:focus {
   border-color: var(--mint-dark);
 }
 
+.repeat-config {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
 .dynamic-row {
   display: flex;
   gap: 6px;
@@ -1363,6 +1292,10 @@ input:focus, select:focus, textarea:focus {
   padding: 18px 0 92px;
   overflow-y: auto;
   z-index: 1200;
+}
+
+.modal.hidden {
+  display: none !important;
 }
 
 .modal-content {
@@ -1465,6 +1398,10 @@ input:focus, select:focus, textarea:focus {
   border-radius: 12px;
   box-shadow: var(--shadow-soft);
   z-index: 1000;
+}
+
+.search-results-dropdown.hidden {
+  display: none;
 }
 
 .search-result-item {
@@ -1671,6 +1608,10 @@ hr {
   gap: 8px;
 }
 
+.aspect-group-body.hidden {
+  display: none;
+}
+
 .person-code-subline {
   font-size: 12px;
   color: var(--text-muted);
@@ -1712,6 +1653,12 @@ hr {
   padding: 8px 10px;
   font-size: 13px;
   margin-bottom: 6px;
+}
+
+.person-inline-editor {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-color);
 }
 
 .habit-cal-nav {
@@ -2083,6 +2030,7 @@ hr {
   padding: 0;
 }
 
+
 /* Three-State Pill Toggle (Routine / Reminder / Alert) with side description */
 .behavior-toggle-layout {
   display: flex;
@@ -2187,4 +2135,101 @@ hr {
 
 .occurrence-item.disabled-day input[type="checkbox"] {
   cursor: not-allowed;
+}
+
+
+/* People List R / B / A Indicator Circles */
+.person-rba-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.rba-circle {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  font-size: 9.5px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--pill-off-bg);
+  color: var(--text-muted);
+  border: 1px solid var(--border-color);
+  line-height: 1;
+}
+
+.rba-circle.active-r {
+  background-color: rgba(59, 130, 246, 0.16);
+  color: #2563eb;
+  border-color: rgba(59, 130, 246, 0.45);
+}
+
+.rba-circle.active-b {
+  background-color: var(--mint-soft);
+  color: var(--mint-dark);
+  border-color: var(--mint-border);
+}
+
+.rba-circle.active-a {
+  background-color: rgba(236, 72, 153, 0.16);
+  color: #db2777;
+  border-color: rgba(236, 72, 153, 0.45);
+}
+
+/* @Mention Autocomplete Dropdown & Inline Chip */
+.mention-textarea-wrap {
+  position: relative;
+}
+
+.mention-dropdown {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  margin-top: 4px;
+  max-height: 165px;
+  overflow-y: auto;
+  background: var(--card-bg);
+  color: var(--text-main);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  box-shadow: var(--shadow-soft);
+  z-index: 1300;
+}
+
+.mention-item {
+  padding: 8px 12px;
+  font-size: 13px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border-color);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.mention-item:last-child {
+  border-bottom: none;
+}
+
+.mention-item:hover {
+  background-color: var(--mint-soft);
+}
+
+.mention-tag-pill {
+  display: inline-block;
+  background-color: var(--mint-soft);
+  color: var(--mint-dark);
+  font-weight: 700;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.journal-entry-date-chip {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--mint-dark);
 }

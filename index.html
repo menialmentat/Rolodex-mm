@@ -18,7 +18,7 @@
       <div class="header-top-row">
         <div class="brand-lockup">
           <span class="brand-dot"></span>
-          <h1 id="app-header-title" class="app-title">Rolodex</h1>
+          <h1 id="header-app-title" class="app-title">Rolodex</h1>
         </div>
         <button id="settings-btn" class="icon-btn" title="Settings" aria-label="Settings">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -214,8 +214,9 @@
           </div>
           <div id="journal-quick-form" class="hidden" style="margin-bottom:14px; padding-bottom:12px; border-bottom:1px solid var(--border-color);">
             <input type="text" id="journal-quick-label" placeholder="Label (e.g., General, Health, Work)..." style="margin-bottom:8px;">
-            <div class="mention-input-wrap" style="margin-bottom:8px;">
-              <textarea id="journal-quick-text" rows="2" placeholder="Write a timeline entry... (type @ to tag a person)"></textarea>
+            <div class="mention-textarea-wrap" style="margin-bottom:8px;">
+              <textarea id="journal-quick-text" rows="2" placeholder="Write a timeline entry... (type @ to tag someone)"></textarea>
+              <div id="journal-mention-dropdown" class="mention-dropdown hidden"></div>
             </div>
             <div style="display:flex; gap:8px;">
               <button type="button" id="journal-quick-save-btn" class="btn btn-mint btn-sm">Save Entry</button>
@@ -283,16 +284,16 @@
         <h2>Settings &amp; Backup</h2>
 
         <div class="settings-section">
-          <h3>App Name &amp; Description</h3>
-          <div class="form-group" style="margin-bottom:8px;">
+          <h3>App Branding</h3>
+          <div class="form-group">
             <label for="settings-app-name">App Name</label>
-            <input type="text" id="settings-app-name" placeholder="Rolodex" maxlength="40">
+            <input type="text" id="settings-app-name" placeholder="Rolodex">
           </div>
-          <div class="form-group" style="margin-bottom:8px;">
-            <label for="settings-app-desc">Description</label>
-            <input type="text" id="settings-app-desc" placeholder="Personal Workspace & Timeline" maxlength="80">
+          <div class="form-group">
+            <label for="settings-app-desc">App Description</label>
+            <input type="text" id="settings-app-desc" placeholder="Personal Workspace & Timeline">
           </div>
-          <button type="button" id="save-app-identity-btn" class="btn btn-mint btn-sm">Save App Details</button>
+          <button type="button" id="save-app-branding-btn" class="btn btn-mint btn-sm">Save App Info</button>
         </div>
         <hr>
 
@@ -696,12 +697,11 @@
         </form>
       </div>
     </div>
-
     <!-- First Instance Profile Setup Modal -->
     <div id="first-instance-modal" class="modal hidden">
       <div class="modal-content modal-sm">
         <div class="card-title-row">
-          <h2>Welcome</h2>
+          <h2 id="onboard-welcome-heading">Welcome to Rolodex</h2>
           <span class="badge-mint">Profile</span>
         </div>
         <p class="text-muted" style="font-size:12px; margin-bottom:12px;">Enter your details to create your personal card under General.</p>
