@@ -1,4 +1,4 @@
-// Rolodex PWA - Version 36 Codebase
+// Rolodex PWA - Version 37 Codebase
 const DB_NAME = 'RolodexDB';
 const DB_VERSION = 2;
 const BACKUP_FILENAME = 'rolodex_backup.json';
@@ -20,8 +20,8 @@ const CSV_TEMPLATES = {
   tasks: {
     label: 'Tasks CSV',
     filename: 'rolodex_tasks_template.csv',
-    headers: ['title', 'project', 'assignedPerson', 'deadlineType', 'deadline', 'completed'],
-    sample: ['Call Partner', 'Default Tasks', 'John Doe', 'date', '2026-12-15', 'false']
+    headers: ['title', 'project', 'subType', 'assignedPerson', 'completed', 'completedDate'],
+    sample: ['Call Partner', 'Default Tasks', 'Follow-up', 'John Doe', 'false', '']
   },
   events: {
     label: 'Events CSV',
@@ -65,7 +65,13 @@ let activeDayModalDateStr = null;
 let selectedLongPressItem = null;
 let selectedEventPersons = [];
 let customProjects = ['Default Tasks'];
+let customTaskSubTypes = ['General', 'Urgent', 'Follow-up'];
 let customAspects = ['Daily', 'People'];
+let hiddenAspects = [];
+let aspectOrder = ['Daily', 'People'];
+let isReminderReorderMode = false;
+let isTaskReorderMode = false;
+let expandedTaskSubType = null;
 let customPersonTypes = ['General'];
 let currentPersonType = 'All';
 let currentTheme = 'mint';
@@ -139,32 +145,6 @@ function getWeekDateStrings(startDate) {
     dates.push(toIsoDateStr(d));
   }
   return dates;
-}
-
-function getIsoWeekStr(dateObj) {
-  const localD = parseLocalDate(dateObj);
-  const d = new Date(Date.UTC(localD.getFullYear(), localD.getMonth(), localD.getDate()));
-  const dayNum = d.getUTCDay() || 7;
-  d.setUTCDate(d.getUTCDate() + 4 - dayNum);
-  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-  const weekNo = Math.ceil((((d - yearStart) / 86400000) + 1) / 7);
-  return `${d.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
-}
-
-function getIsoWeekRange(weekStr) {
-  const match = /^(\d{4})-W(\d{2})$/.exec(String(weekStr || ''));
-  if (!match) return null;
-  const year = parseInt(match[1], 10);
-  const week = parseInt(match[2], 10);
-  const jan4 = new Date(Date.UTC(year, 0, 4));
-  const jan4Day = jan4.getUTCDay() || 7;
-  const week1Monday = new Date(jan4);
-  week1Monday.setUTCDate(jan4.getUTCDate() - jan4Day + 1);
-  const startUtc = new Date(week1Monday);
-  startUtc.setUTCDate(week1Monday.getUTCDate() + (week - 1) * 7);
-  const start = new Date(startUtc.getUTCFullYear(), startUtc.getUTCMonth(), startUtc.getUTCDate());
-  const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
-  return { start, end };
 }
 
 function getMonthRange(refDate) {
@@ -266,7 +246,6 @@ function escapeHtml(str) {
 function escapeJsArg(str) {
   return String(str || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
-
 
 function applyAppBranding(name, desc) {
   appName = (name && String(name).trim()) ? String(name).trim() : DEFAULT_APP_NAME;
@@ -393,7 +372,7 @@ function getReminderCycleDays(reminder) {
   const repeatsEnabled = reminder.repeats !== undefined ? Boolean(reminder.repeats) : true;
   if (!repeatsEnabled) return 1;
   const repeatMode = reminder.repeatMode || 'weekly';
-  if (repeatMode === 'intervalDays') {
+  if (repeatMode === 'intervalDays' || repeatMode === 'days') {
     return Math.max(1, parseInt(reminder.intervalDays || reminder.repeatInterval, 10) || 1);
   }
   if (repeatMode === 'monthly') {
@@ -409,14 +388,17 @@ function getReminderCycleDays(reminder) {
 }
 
 /**
- * Evaluates whether an 'alert' mode reminder should surface on Today.
- * Rules:
- * - Shows up ONLY under Today (never Week/Month/Quarter).
- * - Shows up starting 10% of cycle days before the next uncompleted target date
- *   (e.g., 30 days -> at least 3 days before target date), and stays visible if overdue.
- * - Tracks days since last completion (or start date if never completed).
- * - When marked completed on Today, marks completion on Today (instead of the next target date)
- *   and re-anchors the next target date to Today + cycleDays so it disappears until the next lead window.
+ * Requirement 2:
+ * When an alert reminder is repeated:
+ * - If the previous instance IS completed:
+ *   Do NOT show the alert until 10% of cycle days before the next instance
+ *   (i.e. daysUntilTarget <= ceil(cycleDays * 0.10)).
+ * - If the previous instance is NOT completed:
+ *   Keep showing the alert after its scheduled/missed date for up to 30% of cycle days
+ *   into the cycle toward the next event (daysSincePrev <= floor(cycleDays * 0.30)),
+ *   then STOP showing it in the agenda between 30% and 90% of the cycle,
+ *   and start showing it again at 10% of cycle days before the next instance
+ *   (daysUntilNext <= ceil(cycleDays * 0.10)).
  */
 function getAlertStatusForToday(reminder, todayObj = getTodayLocal()) {
   const today = parseLocalDate(todayObj);
@@ -425,19 +407,18 @@ function getAlertStatusForToday(reminder, todayObj = getTodayLocal()) {
   const end = parseLocalDate(reminder.endDate || DEFAULT_REMINDER_END_DATE);
   if (today < start || (end && today > end)) return null;
 
-  const occs = getReminderOccurrenceDates(reminder);
-  const completedOccs = occs
-    .filter(o => Boolean(o.completed) && o.date <= todayStr)
+  const occs = getReminderOccurrenceDates(reminder)
+    .filter(o => o && o.date)
     .sort((a, b) => a.date.localeCompare(b.date));
 
+  const completedOccs = occs.filter(o => Boolean(o.completed) && o.date <= todayStr);
   const lastCompletedOcc = completedOccs.length ? completedOccs[completedOccs.length - 1] : null;
   const completedToday = Boolean(lastCompletedOcc && lastCompletedOcc.date === todayStr);
 
-  // Days since last completed date (or since startDate if never completed)
   const referencePastDate = lastCompletedOcc ? parseLocalDate(lastCompletedOcc.date) : start;
   const daysSince = Math.max(0, diffDaysLocal(today, referencePastDate));
 
-  // If completed today, still show under Today as checked so user can see/undo it today
+  // If completed today, keep visible on Today as checked so user can see/undo it today
   if (completedToday) {
     return {
       visible: true,
@@ -448,28 +429,66 @@ function getAlertStatusForToday(reminder, todayObj = getTodayLocal()) {
     };
   }
 
-  // Find next uncompleted scheduled occurrence >= referencePastDate
-  const upcomingUncompleted = occs
-    .filter(o => !o.completed && o.date >= toIsoDateStr(referencePastDate))
-    .sort((a, b) => a.date.localeCompare(b.date));
-
-  const nextTargetStr = upcomingUncompleted.length ? upcomingUncompleted[0].date : null;
-  if (!nextTargetStr) return null;
-
-  const nextTargetDate = parseLocalDate(nextTargetStr);
   const cycleDays = getReminderCycleDays(reminder);
   const leadDays = Math.max(1, Math.ceil(cycleDays * 0.10));
-  const daysUntilTarget = diffDaysLocal(nextTargetDate, today);
+  const graceDays = Math.max(0, Math.floor(cycleDays * 0.30));
 
-  // Show if within the 10% lead window before target date, or on/past target date (overdue)
-  if (daysUntilTarget <= leadDays) {
-    return {
-      visible: true,
-      completedToday: false,
-      daysSince,
-      targetDate: nextTargetStr,
-      daysUntilTarget
-    };
+  // Find the most recent past/today uncompleted scheduled occurrence (if any)
+  const pastOrTodayUncompleted = occs.filter(o => !o.completed && o.date <= todayStr);
+  const latestMissedOcc = pastOrTodayUncompleted.length
+    ? pastOrTodayUncompleted[pastOrTodayUncompleted.length - 1]
+    : null;
+
+  // Find the next upcoming uncompleted scheduled occurrence strictly after today
+  const futureUncompleted = occs.filter(o => !o.completed && o.date > todayStr);
+  const nextUpcomingOcc = futureUncompleted.length ? futureUncompleted[0] : null;
+
+  // Case A: There is an uncompleted previous instance (<= todayStr)
+  if (latestMissedOcc) {
+    const missedDate = parseLocalDate(latestMissedOcc.date);
+    const daysOverdue = diffDaysLocal(today, missedDate);
+
+    // Within 30% grace window after the uncompleted instance -> keep showing
+    if (daysOverdue <= graceDays) {
+      return {
+        visible: true,
+        completedToday: false,
+        daysSince,
+        targetDate: latestMissedOcc.date,
+        daysUntilTarget: -daysOverdue
+      };
+    }
+
+    // Past 30% grace window: hide until within 10% lead window of the next instance
+    if (nextUpcomingOcc) {
+      const nextDate = parseLocalDate(nextUpcomingOcc.date);
+      const daysUntilNext = diffDaysLocal(nextDate, today);
+      if (daysUntilNext <= leadDays) {
+        return {
+          visible: true,
+          completedToday: false,
+          daysSince,
+          targetDate: nextUpcomingOcc.date,
+          daysUntilTarget: daysUntilNext
+        };
+      }
+    }
+    return null;
+  }
+
+  // Case B: Previous instance was completed (or none missed yet) -> show only within 10% lead window before next instance
+  if (nextUpcomingOcc) {
+    const nextDate = parseLocalDate(nextUpcomingOcc.date);
+    const daysUntilNext = diffDaysLocal(nextDate, today);
+    if (daysUntilNext <= leadDays) {
+      return {
+        visible: true,
+        completedToday: false,
+        daysSince,
+        targetDate: nextUpcomingOcc.date,
+        daysUntilTarget: daysUntilNext
+      };
+    }
   }
 
   return null;
@@ -527,7 +546,6 @@ async function syncPersonReminder(person) {
   const remTitle = `Connect with ${person.name}`;
 
   if (!existingRem) {
-    // First instance on creation is marked completed today; next target date is today + intervalDays
     const firstTarget = new Date(today.getFullYear(), today.getMonth(), today.getDate() + intervalDays);
     const firstTargetStr = toIsoDateStr(firstTarget);
     const futureOccs = generateEveryNDaysOccurrences(firstTargetStr, intervalDays, DEFAULT_REMINDER_END_DATE);
@@ -571,7 +589,7 @@ async function syncPersonReminder(person) {
 }
 
 // --- BIDIRECTIONAL RELATIONSHIP SYNC ---
-function getInverseRelationshipLabel(relName, sourcePerson, targetPerson) {
+function getInverseRelationshipLabel(relName) {
   const raw = String(relName || '').trim();
   const lower = raw.toLowerCase();
   const directPairs = {
@@ -622,7 +640,6 @@ async function syncBidirectionalRelationships(sourcePerson, previousRelationship
   const currentRels = Array.isArray(sourcePerson.relationships) ? sourcePerson.relationships : [];
   const currentTargetIds = new Set(currentRels.map(r => String(r.targetId)));
 
-  // Remove stale reciprocal links that were removed from sourcePerson
   for (const prev of previousRelationships) {
     const prevTargetIdStr = String(prev.targetId);
     if (!currentTargetIds.has(prevTargetIdStr) && prevTargetIdStr !== sourceIdStr) {
@@ -637,7 +654,6 @@ async function syncBidirectionalRelationships(sourcePerson, previousRelationship
     }
   }
 
-  // Add or update reciprocal links on each currently tagged target person
   for (const rel of currentRels) {
     const targetIdStr = String(rel.targetId);
     if (!targetIdStr || targetIdStr === sourceIdStr) continue;
@@ -648,7 +664,7 @@ async function syncBidirectionalRelationships(sourcePerson, previousRelationship
       targetPerson.relationships = [];
     }
 
-    const reciprocalLabel = getInverseRelationshipLabel(rel.relName, sourcePerson, targetPerson);
+    const reciprocalLabel = getInverseRelationshipLabel(rel.relName);
     const existingIdx = targetPerson.relationships.findIndex(r => String(r.targetId) === sourceIdStr);
     if (existingIdx === -1) {
       targetPerson.relationships.push({
@@ -774,27 +790,36 @@ async function handleCsvFileImport() {
 
   if (activeCsvTarget === 'tasks') {
     const people = await getAll('people');
+    const existingTasks = await getAll('tasks');
+    let maxOrder = existingTasks.reduce((m, t) => Math.max(m, Number(t.sortOrder) || 0), 0);
     for (const r of dataRows) {
       const title = getCol(r, 'title');
-      const deadline = getCol(r, 'deadline');
-      if (!title || !deadline) continue;
+      if (!title) continue;
       const project = getCol(r, 'project') || 'Default Tasks';
+      const subType = getCol(r, 'subType') || getCol(r, 'subtype') || 'General';
       if (!customProjects.includes(project)) customProjects.push(project);
+      if (!customTaskSubTypes.includes(subType)) {
+        customTaskSubTypes.push(subType);
+        await setMeta('customTaskSubTypes', customTaskSubTypes);
+      }
       const assignedRaw = getCol(r, 'assignedPerson');
       const matchedPerson = people.find(p =>
         (p.name || '').toLowerCase() === assignedRaw.toLowerCase() ||
         (p.code || '').toLowerCase() === assignedRaw.toLowerCase()
       );
-      const deadlineType = getCol(r, 'deadlineType') || inferDeadlineType(deadline);
       const completed = ['true', '1', 'yes', 'done'].includes(getCol(r, 'completed').toLowerCase());
+      const completedDateRaw = getCol(r, 'completedDate') || getCol(r, 'completeddate');
+      const completedDate = completed ? (completedDateRaw || toIsoDateStr(getTodayLocal())) : null;
+      maxOrder += 1;
 
       await saveItem('tasks', {
         title,
         project,
+        subType,
         assigned: matchedPerson ? String(matchedPerson.id) : '',
-        deadlineType,
-        deadline,
-        completed
+        completed,
+        completedDate,
+        sortOrder: maxOrder
       });
       importedCount++;
     }
@@ -809,10 +834,12 @@ async function handleCsvFileImport() {
       }
       const personsStr = getCol(r, 'persons');
       const persons = personsStr ? personsStr.split(/[;|]/).map(s => s.trim()).filter(Boolean) : [];
-      await saveItem('events', { type, date, persons });
+      await saveItem('events', { type, date, persons, completedDates: [] });
       importedCount++;
     }
   } else if (activeCsvTarget === 'reminders') {
+    const existingRems = await getAll('reminders');
+    let maxOrder = existingRems.reduce((m, rem) => Math.max(m, Number(rem.sortOrder) || 0), 0);
     for (const r of dataRows) {
       const title = getCol(r, 'title');
       const startDate = getCol(r, 'startDate') || toIsoDateStr(getTodayLocal());
@@ -836,6 +863,7 @@ async function handleCsvFileImport() {
       const days = daysRaw
         ? daysRaw.split(/[;|]/).map(d => parseInt(d.trim(), 10)).filter(n => !Number.isNaN(n) && n >= 0 && n <= 6)
         : [];
+      maxOrder += 1;
 
       const rem = {
         title,
@@ -851,6 +879,7 @@ async function handleCsvFileImport() {
         monthsInterval: repeatMode === 'monthly' ? repeatInterval : 1,
         aspect,
         days,
+        sortOrder: maxOrder,
         occurrences: []
       };
       rem.occurrences = generateReminderOccurrences(rem);
@@ -948,9 +977,22 @@ document.addEventListener('DOMContentLoaded', async () => {
   const savedAppName = await getMeta('appName');
   const savedAppDesc = await getMeta('appDescription');
   applyAppBranding(savedAppName, savedAppDesc);
+
   const savedEventTypes = await getMeta('customEventTypes');
   if (Array.isArray(savedEventTypes) && savedEventTypes.length) {
     customEventTypes = [...new Set(['Birthday', 'Anniversary', 'Death Anniversary', 'Other', ...savedEventTypes])];
+  }
+  const savedSubTypes = await getMeta('customTaskSubTypes');
+  if (Array.isArray(savedSubTypes) && savedSubTypes.length) {
+    customTaskSubTypes = [...new Set(['General', 'Urgent', 'Follow-up', ...savedSubTypes])];
+  }
+  const savedHiddenAspects = await getMeta('hiddenAspects');
+  if (Array.isArray(savedHiddenAspects)) {
+    hiddenAspects = [...new Set(savedHiddenAspects)];
+  }
+  const savedAspectOrder = await getMeta('aspectOrder');
+  if (Array.isArray(savedAspectOrder) && savedAspectOrder.length) {
+    aspectOrder = [...new Set(savedAspectOrder)];
   }
 
   populateMonthlyDayDropdown(todayLocal.getDate());
@@ -1055,7 +1097,6 @@ function registerServiceWorker() {
 }
 
 function setupEventListeners() {
-  // Paperclip CSV buttons across Tasks, Events, Reminders, People, Journal
   document.querySelectorAll('.paperclip-btn').forEach(btn => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1077,7 +1118,6 @@ function setupEventListeners() {
   });
   document.getElementById('csv-import-submit-btn')?.addEventListener('click', handleCsvFileImport);
 
-  // Person reminder checkbox toggle
   document.getElementById('person-reminder-enabled')?.addEventListener('change', (e) => {
     const sel = document.getElementById('person-reminder-days');
     if (sel) sel.disabled = !e.target.checked;
@@ -1182,7 +1222,7 @@ function setupEventListeners() {
     });
   }
 
-  // Tasks Modal Controls
+  // Tasks Modal & Reorder Controls
   document.getElementById('open-new-task-modal-btn')?.addEventListener('click', () => {
     resetTaskForm();
     document.getElementById('task-modal')?.classList.remove('hidden');
@@ -1194,6 +1234,10 @@ function setupEventListeners() {
     if (e.target.id === 'task-modal') {
       document.getElementById('task-modal').classList.add('hidden');
     }
+  });
+  document.getElementById('toggle-task-reorder-btn')?.addEventListener('click', () => {
+    isTaskReorderMode = !isTaskReorderMode;
+    renderTasks();
   });
 
   // Events Modal Controls
@@ -1210,7 +1254,7 @@ function setupEventListeners() {
     }
   });
 
-  // Reminders Modal Controls
+  // Reminders Modal, Reorder & Hidden Aspects Controls
   document.getElementById('open-new-reminder-modal-btn')?.addEventListener('click', () => {
     resetReminderForm();
     document.getElementById('reminder-modal')?.classList.remove('hidden');
@@ -1222,6 +1266,13 @@ function setupEventListeners() {
     if (e.target.id === 'reminder-modal') {
       document.getElementById('reminder-modal').classList.add('hidden');
     }
+  });
+  document.getElementById('toggle-reminder-reorder-btn')?.addEventListener('click', () => {
+    isReminderReorderMode = !isReminderReorderMode;
+    renderReminders();
+  });
+  document.getElementById('toggle-hidden-aspects-btn')?.addEventListener('click', () => {
+    document.getElementById('hidden-aspects-drawer')?.classList.toggle('hidden');
   });
 
   // Three-state pill toggle for Reminder Mode (Routine / Reminder / Alert)
@@ -1328,7 +1379,6 @@ function setupEventListeners() {
     await renderReminderHabitCalendarModal();
   });
 
-  document.getElementById('task-deadline-type').addEventListener('change', updateTaskDeadlineInput);
   document.getElementById('task-form').addEventListener('submit', handleTaskSubmit);
   document.getElementById('add-project-btn').addEventListener('click', () => addProjectPrompt());
 
@@ -1417,6 +1467,8 @@ function setupEventListeners() {
     document.getElementById('action-modal').classList.add('hidden');
   });
   document.getElementById('action-create-event-btn')?.addEventListener('click', handleLongPressCreateEvent);
+  document.getElementById('action-hide-aspect-btn')?.addEventListener('click', handleLongPressHideAspect);
+  document.getElementById('action-sort-mode-btn')?.addEventListener('click', handleLongPressSortMode);
   document.getElementById('action-duplicate-btn').addEventListener('click', handleLongPressDuplicate);
   document.getElementById('action-delete-btn').addEventListener('click', handleLongPressDelete);
   document.getElementById('action-edit-btn').addEventListener('click', handleLongPressEdit);
@@ -1444,7 +1496,7 @@ function setReminderModeToggle(mode) {
     if (validMode === 'routine') {
       hintEl.textContent = 'Shows only on scheduled days; completion can only be marked on that day.';
     } else if (validMode === 'alert') {
-      hintEl.textContent = 'Shows only under Today starting 10% of cycle days before target date, with days since.';
+      hintEl.textContent = 'Shows only under Today starting 10% of cycle days before target date (or up to 30% past missed date).';
     } else {
       hintEl.textContent = 'Shows for today, this week, this month, and this quarter.';
     }
@@ -1582,6 +1634,15 @@ function setupAllStandardDropdowns() {
   });
 
   setupSearchableDropdown({
+    searchId: 'task-subtype-search',
+    hiddenId: 'task-subtype',
+    resultsId: 'task-subtype-results',
+    getOptions: () => customTaskSubTypes,
+    createLabel: '+ Add New Sub Type...',
+    onCreate: (prefill) => addTaskSubTypePrompt(prefill)
+  });
+
+  setupSearchableDropdown({
     searchId: 'event-type-search',
     hiddenId: 'event-type',
     resultsId: 'event-type-results',
@@ -1609,91 +1670,95 @@ function setupAllStandardDropdowns() {
   });
 
   setDropdownValue('task-project-search', 'task-project', 'Default Tasks');
+  setDropdownValue('task-subtype-search', 'task-subtype', 'General');
   setDropdownValue('event-type-search', 'event-type', customEventTypes[0] || 'Birthday');
   setDropdownValue('reminder-aspect-search', 'reminder-aspect', 'Daily');
   setDropdownValue('person-type-search', 'person-type', 'General');
 }
 
-// --- TASK PERIOD MATCHING ---
-function isTaskOnDate(task, targetDate) {
-  if (!task || !task.deadline) return false;
-  const targetStr = toIsoDateStr(parseLocalDate(targetDate));
-  if (task.deadlineType === 'date' || /^\d{4}-\d{2}-\d{2}$/.test(task.deadline)) {
-    return task.deadline === targetStr;
+// --- EVENT COMPLETION HELPERS (Requirement 1) ---
+function getEventOccurrenceYearForDate(ev, dateObj) {
+  const d = parseLocalDate(dateObj);
+  return String(d.getFullYear());
+}
+
+function isEventCompletedForDate(ev, dateObj) {
+  if (!ev) return false;
+  if (ev.completed) return true;
+  const targetStr = toIsoDateStr(parseLocalDate(dateObj));
+  const yearStr = getEventOccurrenceYearForDate(ev, dateObj);
+  if (Array.isArray(ev.completedDates)) {
+    return ev.completedDates.includes(targetStr) || ev.completedDates.includes(yearStr);
   }
   return false;
 }
 
-function isTaskInWeek(task, startDate, minDateObj = null) {
-  if (!task || !task.deadline) return false;
-  const minStr = minDateObj ? toIsoDateStr(parseLocalDate(minDateObj)) : null;
-  const weekDates = getWeekDateStrings(startDate);
-  if (task.deadlineType === 'week' || /^\d{4}-W\d{2}$/.test(task.deadline)) {
-    const wr = getIsoWeekRange(task.deadline);
-    if (!wr) return false;
-    if (minDateObj && wr.end < parseLocalDate(minDateObj)) return false;
-    return weekDates.some(dStr => getIsoWeekStr(dStr) === task.deadline);
+function getNextUpcomingEventDate(ev, todayObj = getTodayLocal()) {
+  if (!ev || !ev.date) return null;
+  const eDate = parseLocalDate(ev.date);
+  const tDate = parseLocalDate(todayObj);
+  let cand = new Date(tDate.getFullYear(), eDate.getMonth(), eDate.getDate());
+  if (cand < tDate) {
+    cand = new Date(tDate.getFullYear() + 1, eDate.getMonth(), eDate.getDate());
   }
-  if (/^\d{4}-\d{2}-\d{2}$/.test(task.deadline)) {
-    if (minStr && task.deadline < minStr) return false;
-    return weekDates.includes(task.deadline);
+  return cand;
+}
+
+async function toggleEventCompletion(eventId, dateStr) {
+  const events = await getAll('events');
+  const ev = events.find(item => item.id == eventId);
+  if (!ev) return;
+  const dateObj = parseLocalDate(dateStr);
+  const yearStr = getEventOccurrenceYearForDate(ev, dateObj);
+  if (!Array.isArray(ev.completedDates)) ev.completedDates = [];
+
+  const isDone = ev.completedDates.includes(dateStr) || ev.completedDates.includes(yearStr) || Boolean(ev.completed);
+  if (isDone) {
+    ev.completed = false;
+    ev.completedDates = ev.completedDates.filter(d => d !== dateStr && d !== yearStr);
+  } else {
+    if (!ev.completedDates.includes(dateStr)) ev.completedDates.push(dateStr);
+    if (!ev.completedDates.includes(yearStr)) ev.completedDates.push(yearStr);
   }
+
+  await saveItem('events', ev);
+  renderHome();
+  renderEvents();
+  if (!document.getElementById('day-details-modal').classList.contains('hidden') && activeDayModalDateStr) {
+    const dObj = parseLocalDate(activeDayModalDateStr);
+    await showDayDetails(getDayNameFromDate(dObj), activeDayModalDateStr, null, null, null, dObj);
+  }
+}
+
+// --- TASK HELPERS (Requirement 6: No deadline; Sub Type; completedDate) ---
+function isTaskVisibleInList(task, todayObj = getTodayLocal()) {
+  if (!task) return false;
+  if (!task.completed) return true;
+  if (!task.completedDate) return true;
+  const daysElapsed = diffDaysLocal(todayObj, parseLocalDate(task.completedDate));
+  return daysElapsed >= 0 && daysElapsed <= 3;
+}
+
+function isTaskCompletedOnDate(task, dateStr) {
+  if (!task || !task.completed) return false;
+  if (task.completedDate) return task.completedDate === dateStr;
   return false;
 }
 
-function isTaskInMonth(task, targetDate, minDateObj = null) {
-  if (!task || !task.deadline) return false;
-  const ref = parseLocalDate(targetDate);
-  const monthRange = getMonthRange(ref);
-  const minDate = minDateObj ? parseLocalDate(minDateObj) : null;
-  const minStr = minDate ? toIsoDateStr(minDate) : null;
-  const ym = `${ref.getFullYear()}-${String(ref.getMonth() + 1).padStart(2, '0')}`;
-
-  if (task.deadlineType === 'month' || /^\d{4}-\d{2}$/.test(task.deadline)) {
-    return task.deadline === ym;
+async function toggleTaskCompletionState(taskId, targetDateStr = null) {
+  const tasks = await getAll('tasks');
+  const t = tasks.find(item => item.id == taskId);
+  if (!t) return;
+  const todayStr = targetDateStr || toIsoDateStr(getTodayLocal());
+  t.completed = !t.completed;
+  t.completedDate = t.completed ? todayStr : null;
+  await saveItem('tasks', t);
+  renderTasks();
+  renderHome();
+  if (!document.getElementById('day-details-modal').classList.contains('hidden') && activeDayModalDateStr) {
+    const dObj = parseLocalDate(activeDayModalDateStr);
+    await showDayDetails(getDayNameFromDate(dObj), activeDayModalDateStr, null, null, null, dObj);
   }
-  if (task.deadlineType === 'week' || /^\d{4}-W\d{2}$/.test(task.deadline)) {
-    const wr = getIsoWeekRange(task.deadline);
-    if (!wr) return false;
-    if (minDate && wr.end < minDate) return false;
-    return wr.start <= monthRange.end && wr.end >= monthRange.start;
-  }
-  if (/^\d{4}-\d{2}-\d{2}$/.test(task.deadline)) {
-    if (minStr && task.deadline < minStr) return false;
-    return isDateWithinRange(task.deadline, monthRange);
-  }
-  return false;
-}
-
-function isTaskInQuarter(task, targetDate, minDateObj = null) {
-  if (!task || !task.deadline) return false;
-  const ref = parseLocalDate(targetDate);
-  const qNum = Math.floor(ref.getMonth() / 3) + 1;
-  const qRange = getQuarterRange(ref);
-  const minDate = minDateObj ? parseLocalDate(minDateObj) : null;
-  const minStr = minDate ? toIsoDateStr(minDate) : null;
-
-  if (task.deadlineType === 'quarter' || /^Q[1-4]$/i.test(task.deadline)) {
-    return task.deadline.toUpperCase() === `Q${qNum}`;
-  }
-  if (task.deadlineType === 'month' || /^\d{4}-\d{2}$/.test(task.deadline)) {
-    const [y, m] = task.deadline.split('-').map(Number);
-    const mStart = new Date(y, m - 1, 1);
-    const mEnd = new Date(y, m, 0);
-    if (minDate && mEnd < minDate) return false;
-    return mStart <= qRange.end && mEnd >= qRange.start;
-  }
-  if (task.deadlineType === 'week' || /^\d{4}-W\d{2}$/.test(task.deadline)) {
-    const wr = getIsoWeekRange(task.deadline);
-    if (!wr) return false;
-    if (minDate && wr.end < minDate) return false;
-    return wr.start <= qRange.end && wr.end >= qRange.start;
-  }
-  if (/^\d{4}-\d{2}-\d{2}$/.test(task.deadline)) {
-    if (minStr && task.deadline < minStr) return false;
-    return isDateWithinRange(task.deadline, qRange);
-  }
-  return false;
 }
 
 // --- HOME TAB ---
@@ -1728,20 +1793,16 @@ async function renderHome() {
     const dateStr = toIsoDateStr(dayDate);
     const isToday = dayDate.getTime() === today.getTime();
 
-    const dayTasks = tasks.filter(t => isTaskOnDate(t, dayDate));
+    // Requirement 6: Completed tasks appear under the day they were completed
+    const dayCompletedTasks = tasks.filter(t => isTaskCompletedOnDate(t, dateStr));
+    // Requirement 1: Events appear on their day (including completed events on their day)
     const dayEvents = events.filter(ev => isEventOnDate(ev, dayDate));
-    const dayReminders = reminders.filter(r => {
-      const mode = getReminderMode(r);
-      if (mode === 'alert') {
-        if (dateStr !== todayStr) return false;
-        return Boolean(getAlertStatusForToday(r, today));
-      }
-      return isReminderOnDate(r, dayDate);
-    });
+    // Requirement 5: In day view, show reminders ONLY on any day an instance deadline falls on
+    const dayReminders = reminders.filter(r => isReminderOnDate(r, dayDate));
 
     const itemCount = showReminderSummary
       ? dayReminders.length
-      : (dayTasks.length + dayEvents.length);
+      : (dayCompletedTasks.length + dayEvents.length);
 
     const dotsHtml = itemCount > 0
       ? Array.from({ length: Math.min(itemCount, 3) }).map(() => `<span class="day-mini-dot"></span>`).join('')
@@ -1767,7 +1828,18 @@ function renderAgendaSummary(tasks, events, reminders) {
   const monthRange = getMonthRange(today);
   const quarterRange = getQuarterRange(today);
 
+  const secToday = document.getElementById('agenda-sec-today');
+  const secWeek = document.getElementById('agenda-sec-week');
+  const secMonth = document.getElementById('agenda-sec-month');
+  const secQuarter = document.getElementById('agenda-sec-quarter');
+  const headingToday = document.getElementById('agenda-heading-today');
+
   if (showReminderSummary) {
+    if (headingToday) headingToday.textContent = 'Today';
+    secWeek?.classList.remove('hidden');
+    secMonth?.classList.remove('hidden');
+    secQuarter?.classList.remove('hidden');
+
     const todayEntries = [];
     const weekEntries = [];
     const monthEntries = [];
@@ -1776,7 +1848,7 @@ function renderAgendaSummary(tasks, events, reminders) {
     reminders.forEach(r => {
       const mode = getReminderMode(r);
 
-      // Alert mode: shows ONLY under Today starting 10% of days before deadline, with days since
+      // Alert mode: Requirement 2 visibility rules under Today
       if (mode === 'alert') {
         const alertStatus = getAlertStatusForToday(r, today);
         if (alertStatus && alertStatus.visible) {
@@ -1798,16 +1870,13 @@ function renderAgendaSummary(tasks, events, reminders) {
         .filter(occ => occ && occ.date)
         .sort((a, b) => a.date.localeCompare(b.date));
 
-      // Today: only if scheduled today
       const todayOcc = allOccs.find(occ => occ.date === todayStr);
       if (todayOcc) {
         todayEntries.push({ reminder: r, mode, occ: todayOcc });
       }
 
-      // Routine mode: shows ONLY on those specific days (Today), never in Week/Month/Quarter buckets
       if (mode === 'routine') return;
 
-      // Only the single next upcoming instance strictly after today
       const nextOcc = allOccs.find(occ => occ.date > todayStr && !occ.completed)
         || allOccs.find(occ => occ.date > todayStr);
       if (!nextOcc) return;
@@ -1835,28 +1904,44 @@ function renderAgendaSummary(tasks, events, reminders) {
     renderAgendaList('agenda-month', monthEntries, 'reminder');
     renderAgendaList('agenda-quarter', quarterEntries, 'reminder');
   } else {
-    // Future-only filter (>= today) for This Week, This Month, and This Quarter
-    const todayEvents = events.filter(ev => isEventOnDate(ev, today));
-    const weekEvents = events.filter(ev => isEventInWeek(ev, weekStart, today) && !isEventOnDate(ev, today));
-    const monthEvents = events.filter(ev => isEventInMonth(ev, today, today) && !isEventInWeek(ev, weekStart, today));
-    const quarterEvents = events.filter(ev => isEventInQuarter(ev, today, today) && !isEventInMonth(ev, today, today));
+    // Requirement 1: Completed events are NOT shown in the agenda window
+    const uncompletedEvents = events.filter(ev => {
+      const nextDate = getNextUpcomingEventDate(ev, today);
+      if (!nextDate) return false;
+      return !isEventCompletedForDate(ev, nextDate);
+    });
+
+    const todayEvents = uncompletedEvents.filter(ev => isEventOnDate(ev, today));
+    const weekEvents = uncompletedEvents.filter(ev => isEventInWeek(ev, weekStart, today) && !isEventOnDate(ev, today));
+    const monthEvents = uncompletedEvents.filter(ev => isEventInMonth(ev, today, today) && !isEventInWeek(ev, weekStart, today));
+    const quarterEvents = uncompletedEvents.filter(ev => isEventInQuarter(ev, today, today) && !isEventInMonth(ev, today, today));
+
+    // Requirement 6: Tasks have no deadline; all active (uncompleted) tasks show in agenda alone (under Today / Tasks)
+    const activeTasks = [...tasks]
+      .filter(t => !t.completed)
+      .sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0));
+
+    if (headingToday) headingToday.textContent = 'Today & Active Tasks';
+    secWeek?.classList.remove('hidden');
+    secMonth?.classList.remove('hidden');
+    secQuarter?.classList.remove('hidden');
 
     const todayCombined = [
-      ...tasks.filter(t => isTaskOnDate(t, today)).map(t => ({ kind: 'task', item: t })),
-      ...todayEvents.map(ev => ({ kind: 'event', item: ev }))
+      ...activeTasks.map(t => ({ kind: 'task', item: t })),
+      ...todayEvents.map(ev => ({ kind: 'event', item: ev, occDateStr: todayStr }))
     ];
-    const weekCombined = [
-      ...tasks.filter(t => isTaskInWeek(t, weekStart, today) && !isTaskOnDate(t, today)).map(t => ({ kind: 'task', item: t })),
-      ...weekEvents.map(ev => ({ kind: 'event', item: ev }))
-    ];
-    const monthCombined = [
-      ...tasks.filter(t => isTaskInMonth(t, today, today) && !isTaskInWeek(t, weekStart, today)).map(t => ({ kind: 'task', item: t })),
-      ...monthEvents.map(ev => ({ kind: 'event', item: ev }))
-    ];
-    const quarterCombined = [
-      ...tasks.filter(t => isTaskInQuarter(t, today, today) && !isTaskInMonth(t, today, today)).map(t => ({ kind: 'task', item: t })),
-      ...quarterEvents.map(ev => ({ kind: 'event', item: ev }))
-    ];
+    const weekCombined = weekEvents.map(ev => {
+      const nextDate = getNextUpcomingEventDate(ev, today);
+      return { kind: 'event', item: ev, occDateStr: nextDate ? toIsoDateStr(nextDate) : ev.date };
+    });
+    const monthCombined = monthEvents.map(ev => {
+      const nextDate = getNextUpcomingEventDate(ev, today);
+      return { kind: 'event', item: ev, occDateStr: nextDate ? toIsoDateStr(nextDate) : ev.date };
+    });
+    const quarterCombined = quarterEvents.map(ev => {
+      const nextDate = getNextUpcomingEventDate(ev, today);
+      return { kind: 'event', item: ev, occDateStr: nextDate ? toIsoDateStr(nextDate) : ev.date };
+    });
 
     renderAgendaList('agenda-today', todayCombined, 'tasksEvents');
     renderAgendaList('agenda-week', weekCombined, 'tasksEvents');
@@ -1867,6 +1952,7 @@ function renderAgendaSummary(tasks, events, reminders) {
 
 function renderAgendaList(containerId, items, mode = 'tasksEvents') {
   const container = document.getElementById(containerId);
+  if (!container) return;
   if (items.length === 0) {
     const emptyText = mode === 'reminder' ? 'No reminders' : 'No tasks or events';
     container.innerHTML = `<div class="agenda-item empty-state">${emptyText}</div>`;
@@ -1914,19 +2000,46 @@ function renderAgendaList(containerId, items, mode = 'tasksEvents') {
       container.appendChild(row);
     });
   } else {
-    container.innerHTML = items.map(entry => {
+    container.innerHTML = '';
+    items.forEach(entry => {
       if (entry.kind === 'task') {
-        const dotClass = entry.item.completed ? 'mint' : 'hollow';
-        return `<div class="agenda-item"><span class="status-dot ${dotClass}"></span><span><strong>Task:</strong> ${escapeHtml(entry.item.title)} <span class="text-muted">(${escapeHtml(entry.item.deadline || '')})</span></span></div>`;
+        const t = entry.item;
+        const row = document.createElement('div');
+        row.className = 'occurrence-item';
+        row.innerHTML = `
+          <label class="occurrence-left">
+            <input type="checkbox" ${t.completed ? 'checked' : ''}>
+            <span class="occurrence-label"><strong>Task:</strong> ${escapeHtml(t.title)} <span class="text-muted">[${escapeHtml(t.subType || 'General')}]</span></span>
+          </label>
+        `;
+        row.querySelector('input')?.addEventListener('change', (e) => {
+          e.stopPropagation();
+          toggleTaskCompletionState(t.id);
+        });
+        container.appendChild(row);
+      } else {
+        const ev = entry.item;
+        const occDateStr = entry.occDateStr || ev.date;
+        const peopleText = ev.persons && ev.persons.length ? ev.persons.join(', ') : 'Event';
+        const row = document.createElement('div');
+        row.className = 'occurrence-item';
+        row.innerHTML = `
+          <label class="occurrence-left">
+            <input type="checkbox">
+            <span class="occurrence-label"><strong>${escapeHtml(ev.type)}:</strong> ${escapeHtml(peopleText)} <span class="text-muted">(${escapeHtml(ev.date || '')})</span></span>
+          </label>
+        `;
+        row.querySelector('input')?.addEventListener('change', (e) => {
+          e.stopPropagation();
+          toggleEventCompletion(ev.id, occDateStr);
+        });
+        container.appendChild(row);
       }
-      const ev = entry.item;
-      const peopleText = ev.persons && ev.persons.length ? ev.persons.join(', ') : 'Event';
-      return `<div class="agenda-item"><span class="status-dot mint"></span><span><strong>${escapeHtml(ev.type)}:</strong> ${escapeHtml(peopleText)} <span class="text-muted">(${escapeHtml(ev.date || '')})</span></span></div>`;
-    }).join('');
+    });
   }
 }
 
-// --- TASKS TAB ---
+// --- TASKS TAB (Requirements 4 & 6) ---
 function resetTaskForm() {
   document.getElementById('task-modal-heading').textContent = 'New Task';
   document.getElementById('task-form').reset();
@@ -1935,16 +2048,63 @@ function resetTaskForm() {
   document.getElementById('task-assigned-search').value = '';
   const defaultProj = currentProject !== 'All' ? currentProject : (customProjects[0] || 'Default Tasks');
   setDropdownValue('task-project-search', 'task-project', defaultProj);
-  document.getElementById('task-deadline-type').value = 'date';
-  updateTaskDeadlineInput();
+  setDropdownValue('task-subtype-search', 'task-subtype', customTaskSubTypes[0] || 'General');
+}
+
+function toggleTaskSubTypeAccordion(subTypeName) {
+  expandedTaskSubType = expandedTaskSubType === subTypeName ? null : subTypeName;
+  renderTasks();
+}
+
+async function moveTaskOrder(taskId, direction) {
+  const tasks = await getAll('tasks');
+  const sorted = [...tasks].sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0));
+  const idx = sorted.findIndex(t => t.id == taskId);
+  if (idx === -1) return;
+  const swapIdx = idx + direction;
+  if (swapIdx < 0 || swapIdx >= sorted.length) return;
+  const temp = sorted[idx];
+  sorted[idx] = sorted[swapIdx];
+  sorted[swapIdx] = temp;
+  for (let i = 0; i < sorted.length; i++) {
+    sorted[i].sortOrder = i + 1;
+    await saveItem('tasks', sorted[i]);
+  }
+  renderTasks();
+  renderHome();
+}
+
+async function reorderTasksByDrop(draggedTaskId, targetTaskId) {
+  if (String(draggedTaskId) === String(targetTaskId)) return;
+  const tasks = await getAll('tasks');
+  const sorted = [...tasks].sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0));
+  const fromIdx = sorted.findIndex(t => String(t.id) === String(draggedTaskId));
+  const toIdx = sorted.findIndex(t => String(t.id) === String(targetTaskId));
+  if (fromIdx === -1 || toIdx === -1) return;
+  const [moved] = sorted.splice(fromIdx, 1);
+  sorted.splice(toIdx, 0, moved);
+  for (let i = 0; i < sorted.length; i++) {
+    sorted[i].sortOrder = i + 1;
+    await saveItem('tasks', sorted[i]);
+  }
+  renderTasks();
+  renderHome();
 }
 
 async function renderTasks() {
   const tasks = await getAll('tasks');
   const people = await getAll('people');
   window.cachedPeople = people;
+  const today = getTodayLocal();
 
   customProjects = [...new Set(['Default Tasks', ...tasks.map(t => t.project).filter(Boolean), ...customProjects])];
+  customTaskSubTypes = [...new Set(['General', 'Urgent', 'Follow-up', ...tasks.map(t => t.subType).filter(Boolean), ...customTaskSubTypes])];
+
+  const reorderBtn = document.getElementById('toggle-task-reorder-btn');
+  if (reorderBtn) {
+    reorderBtn.classList.toggle('active-reorder', isTaskReorderMode);
+    reorderBtn.textContent = isTaskReorderMode ? 'Done' : 'Reorder';
+  }
 
   const chipsContainer = document.getElementById('project-chips');
   chipsContainer.innerHTML = ['All', ...customProjects].map(p => `
@@ -1955,57 +2115,120 @@ async function renderTasks() {
   if (!currentProjectVal || !customProjects.includes(currentProjectVal)) {
     setDropdownValue('task-project-search', 'task-project', customProjects[0] || 'Default Tasks');
   }
+  const currentSubVal = document.getElementById('task-subtype')?.value;
+  if (!currentSubVal || !customTaskSubTypes.includes(currentSubVal)) {
+    setDropdownValue('task-subtype-search', 'task-subtype', customTaskSubTypes[0] || 'General');
+  }
 
-  const filteredTasks = currentProject === 'All' ? tasks : tasks.filter(t => t.project === currentProject);
+  // Requirement 6: Completed tasks show in task list ONLY for 3 days; older completed tasks are not visible
+  const visibleTasks = tasks
+    .filter(t => isTaskVisibleInList(t, today))
+    .filter(t => currentProject === 'All' || (t.project || 'Default Tasks') === currentProject)
+    .sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0));
+
   const tasksList = document.getElementById('tasks-list');
   tasksList.innerHTML = '';
 
-  if (!filteredTasks.length) {
-    tasksList.innerHTML = '<div class="text-muted" style="font-size:13px; padding:4px 0;">No tasks scheduled. Tap "+ New Task" to add one.</div>';
+  if (!visibleTasks.length) {
+    tasksList.innerHTML = '<div class="text-muted" style="font-size:13px; padding:4px 0;">No active tasks. Tap "+ New Task" to add one.</div>';
     return;
   }
 
-  filteredTasks.forEach(t => {
-    const person = people.find(p => p.id == t.assigned);
-    const item = document.createElement('div');
-    item.className = `list-item ${t.completed ? 'completed' : ''}`;
-    item.innerHTML = `
-      <div>
-        <div class="item-title">${escapeHtml(t.title)}</div>
-        <div class="item-details">Project: ${escapeHtml(t.project || 'Default Tasks')} | Assigned: ${person ? escapeHtml(person.name) : 'None'} | Deadline: ${escapeHtml(t.deadline)}</div>
-      </div>
-    `;
+  // Requirement 6: Collapsible list by Sub Type (similar to Reminders) and reorderable
+  const subTypesPresent = [...new Set([
+    ...customTaskSubTypes.filter(st => visibleTasks.some(t => (t.subType || 'General') === st)),
+    ...visibleTasks.map(t => t.subType || 'General')
+  ])];
 
-    item.addEventListener('click', async () => {
-      t.completed = !t.completed;
-      await saveItem('tasks', t);
-      renderTasks();
-      renderHome();
+  if (!expandedTaskSubType && subTypesPresent.length > 0) {
+    expandedTaskSubType = subTypesPresent[0];
+  }
+
+  let draggedTaskId = null;
+
+  subTypesPresent.forEach(subTypeName => {
+    const groupTasks = visibleTasks.filter(t => (t.subType || 'General') === subTypeName);
+    const isExpanded = isTaskReorderMode ? true : (expandedTaskSubType === subTypeName);
+
+    const groupBox = document.createElement('div');
+    groupBox.className = 'aspect-group';
+
+    const groupHeader = document.createElement('div');
+    groupHeader.className = 'aspect-group-header';
+    groupHeader.innerHTML = `
+      <span>${escapeHtml(subTypeName)} (${groupTasks.length})</span>
+      <span>${isExpanded ? '▾' : '▸'}</span>
+    `;
+    groupHeader.addEventListener('click', () => toggleTaskSubTypeAccordion(subTypeName));
+    groupBox.appendChild(groupHeader);
+
+    const groupBody = document.createElement('div');
+    groupBody.className = `aspect-group-body ${isExpanded ? '' : 'hidden'}`;
+
+    groupTasks.forEach(t => {
+      const person = people.find(p => p.id == t.assigned);
+      const item = document.createElement('div');
+      item.className = `list-item ${t.completed ? 'completed' : ''}`;
+      item.dataset.taskId = String(t.id);
+
+      const leftInfo = document.createElement('div');
+      leftInfo.style.flex = '1';
+      leftInfo.innerHTML = `
+        <div class="item-title">${escapeHtml(t.title)}</div>
+        <div class="item-details">Project: ${escapeHtml(t.project || 'Default Tasks')} | Assigned: ${person ? escapeHtml(person.name) : 'None'}${t.completed && t.completedDate ? ` | Done: ${escapeHtml(t.completedDate)}` : ''}</div>
+      `;
+      item.appendChild(leftInfo);
+
+      if (isTaskReorderMode) {
+        item.draggable = true;
+        const controls = document.createElement('div');
+        controls.className = 'reorder-controls';
+        controls.innerHTML = `
+          <button type="button" class="reorder-arrow-btn" title="Move Up" aria-label="Move Up">&uarr;</button>
+          <button type="button" class="reorder-arrow-btn" title="Move Down" aria-label="Move Down">&darr;</button>
+          <span class="drag-handle-pill" title="Drag to reorder">&#9776;</span>
+        `;
+        const [upBtn, downBtn] = controls.querySelectorAll('.reorder-arrow-btn');
+        upBtn.addEventListener('click', (e) => { e.stopPropagation(); moveTaskOrder(t.id, -1); });
+        downBtn.addEventListener('click', (e) => { e.stopPropagation(); moveTaskOrder(t.id, 1); });
+        item.appendChild(controls);
+
+        item.addEventListener('dragstart', (e) => {
+          draggedTaskId = t.id;
+          item.classList.add('dragging-item');
+          if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+        });
+        item.addEventListener('dragend', () => {
+          item.classList.remove('dragging-item');
+          groupBody.querySelectorAll('.list-item').forEach(el => el.classList.remove('drag-over-target'));
+        });
+        item.addEventListener('dragover', (e) => {
+          e.preventDefault();
+          item.classList.add('drag-over-target');
+        });
+        item.addEventListener('dragleave', () => {
+          item.classList.remove('drag-over-target');
+        });
+        item.addEventListener('drop', async (e) => {
+          e.preventDefault();
+          item.classList.remove('drag-over-target');
+          if (draggedTaskId !== null) {
+            await reorderTasksByDrop(draggedTaskId, t.id);
+          }
+        });
+      } else {
+        item.addEventListener('click', async () => {
+          await toggleTaskCompletionState(t.id);
+        });
+        addLongPressHandler(item, () => openActionModal('tasks', t));
+      }
+
+      groupBody.appendChild(item);
     });
 
-    addLongPressHandler(item, () => openActionModal('tasks', t));
-    tasksList.appendChild(item);
+    groupBox.appendChild(groupBody);
+    tasksList.appendChild(groupBox);
   });
-}
-
-function updateTaskDeadlineInput() {
-  const type = document.getElementById('task-deadline-type').value;
-  const container = document.getElementById('task-deadline-input-container');
-  if (type === 'date') {
-    container.innerHTML = `<input type="date" id="task-deadline-val" required>`;
-  } else if (type === 'week') {
-    container.innerHTML = `<input type="week" id="task-deadline-val" required>`;
-  } else if (type === 'month') {
-    container.innerHTML = `<input type="month" id="task-deadline-val" required>`;
-  } else {
-    container.innerHTML = `
-      <select id="task-deadline-val" required>
-        <option value="Q1">Q1 (Jan-Mar)</option>
-        <option value="Q2">Q2 (Apr-Jun)</option>
-        <option value="Q3">Q3 (Jul-Sep)</option>
-        <option value="Q4">Q4 (Oct-Dec)</option>
-      </select>`;
-  }
 }
 
 async function handleTaskSubmit(e) {
@@ -2013,42 +2236,48 @@ async function handleTaskSubmit(e) {
   const id = document.getElementById('task-id').value;
   const projectSearchVal = document.getElementById('task-project-search')?.value.trim();
   const projectVal = document.getElementById('task-project')?.value || projectSearchVal || 'Default Tasks';
-  const deadlineType = document.getElementById('task-deadline-type').value;
-  const deadlineVal = document.getElementById('task-deadline-val').value;
+  const subTypeSearchVal = document.getElementById('task-subtype-search')?.value.trim();
+  const subTypeVal = document.getElementById('task-subtype')?.value || subTypeSearchVal || 'General';
 
   if (projectVal && !customProjects.includes(projectVal)) {
     customProjects.push(projectVal);
   }
+  if (subTypeVal && !customTaskSubTypes.includes(subTypeVal)) {
+    customTaskSubTypes.push(subTypeVal);
+    await setMeta('customTaskSubTypes', customTaskSubTypes);
+  }
 
+  const allTasks = await getAll('tasks');
   let existingCompleted = false;
+  let existingCompletedDate = null;
+  let sortOrder = allTasks.reduce((m, item) => Math.max(m, Number(item.sortOrder) || 0), 0) + 1;
+
   if (id) {
-    const allTasks = await getAll('tasks');
     const found = allTasks.find(t => t.id == parseInt(id, 10));
-    if (found) existingCompleted = Boolean(found.completed);
+    if (found) {
+      existingCompleted = Boolean(found.completed);
+      existingCompletedDate = found.completedDate || null;
+      if (found.sortOrder !== undefined) sortOrder = found.sortOrder;
+    }
   }
 
   const task = {
     title: document.getElementById('task-title').value,
     assigned: document.getElementById('task-assigned').value,
     project: projectVal,
-    deadlineType: deadlineType || inferDeadlineType(deadlineVal),
-    deadline: deadlineVal,
-    completed: existingCompleted
+    subType: subTypeVal,
+    completed: existingCompleted,
+    completedDate: existingCompletedDate,
+    sortOrder
   };
   if (id) task.id = parseInt(id, 10);
 
   await saveItem('tasks', task);
+  expandedTaskSubType = subTypeVal;
   resetTaskForm();
   document.getElementById('task-modal')?.classList.add('hidden');
   renderTasks();
   renderHome();
-}
-
-function inferDeadlineType(val) {
-  if (/^\d{4}-W\d{2}$/.test(val)) return 'week';
-  if (/^\d{4}-\d{2}$/.test(val)) return 'month';
-  if (/^Q[1-4]$/i.test(val)) return 'quarter';
-  return 'date';
 }
 
 function selectProject(p) {
@@ -2063,6 +2292,19 @@ function addProjectPrompt(prefill = '') {
     if (!customProjects.includes(clean)) customProjects.push(clean);
     currentProject = clean;
     setDropdownValue('task-project-search', 'task-project', clean);
+    renderTasks();
+  }
+}
+
+async function addTaskSubTypePrompt(prefill = '') {
+  const name = prompt('Enter new task sub type:', prefill || '');
+  if (name && name.trim()) {
+    const clean = name.trim();
+    if (!customTaskSubTypes.includes(clean)) {
+      customTaskSubTypes.push(clean);
+      await setMeta('customTaskSubTypes', customTaskSubTypes);
+    }
+    setDropdownValue('task-subtype-search', 'task-subtype', clean);
     renderTasks();
   }
 }
@@ -2171,7 +2413,6 @@ async function renderEvents() {
   const resetWrap = document.getElementById('events-quarter-reset-wrap');
   if (resetWrap) resetWrap.classList.toggle('hidden', currentQuarterOffset === 0);
 
-  // Sort chronologically (month/day ascending, then original date ascending)
   const filteredEvents = events
     .filter(ev => isEventInTargetQuarter(ev, targetQuarterDate, currentQuarterOffset === 0))
     .filter(ev => currentEventTypeFilter === 'All' || ev.type === currentEventTypeFilter)
@@ -2190,14 +2431,19 @@ async function renderEvents() {
   }
 
   filteredEvents.forEach(ev => {
+    const occDate = new Date(targetQuarterDate.getFullYear(), parseLocalDate(ev.date).getMonth(), parseLocalDate(ev.date).getDate());
+    const occDateStr = toIsoDateStr(occDate);
+    const isDone = isEventCompletedForDate(ev, occDate);
+
     const item = document.createElement('div');
-    item.className = 'list-item';
+    item.className = `list-item ${isDone ? 'completed' : ''}`;
     item.innerHTML = `
       <div>
         <div class="item-title">${escapeHtml(ev.type)} - ${ev.persons && ev.persons.length ? escapeHtml(ev.persons.join(', ')) : 'Event'}</div>
         <div class="item-details">Recurring Date: ${escapeHtml(ev.date)}</div>
       </div>
     `;
+    item.addEventListener('click', () => toggleEventCompletion(ev.id, occDateStr));
     addLongPressHandler(item, () => openActionModal('events', ev));
     eventsList.appendChild(item);
   });
@@ -2212,10 +2458,19 @@ async function handleEventSubmit(e) {
     customEventTypes.push(eventTypeVal);
     await setMeta('customEventTypes', customEventTypes);
   }
+  let existingCompletedDates = [];
+  if (id) {
+    const allEvs = await getAll('events');
+    const found = allEvs.find(item => item.id == parseInt(id, 10));
+    if (found && Array.isArray(found.completedDates)) {
+      existingCompletedDates = [...found.completedDates];
+    }
+  }
   const eventObj = {
     persons: checkedPersons,
     type: eventTypeVal,
     date: document.getElementById('event-date').value,
+    completedDates: existingCompletedDates
   };
   if (id) eventObj.id = parseInt(id, 10);
   await saveItem('events', eventObj);
@@ -2267,7 +2522,7 @@ function isEventInQuarter(ev, targetDate, minDateObj = null) {
   return true;
 }
 
-// --- REMINDERS TAB ---
+// --- REMINDERS TAB (Requirements 2, 3, 4) ---
 function getNthWeekdayOfMonth(year, month, weekNum, targetWeekday) {
   if (weekNum === -1) {
     const lastDay = new Date(year, month + 1, 0);
@@ -2446,8 +2701,8 @@ async function toggleReminderOccurrenceCompletion(reminderId, occDate) {
     return;
   }
 
-  // Alert mode: completion is marked under the day it was marked completed (Today) instead of the next target instance
-  if (mode === 'alert') {
+  // Alert mode: when toggled on Today, mark completed on Today and re-anchor next cadence
+  if (mode === 'alert' && occDate === todayStr) {
     const occs = getReminderOccurrenceDates(rem);
     const existingTodayIdx = occs.findIndex(o => o.date === todayStr);
     const isCurrentlyCompletedToday = existingTodayIdx !== -1 && Boolean(occs[existingTodayIdx].completed);
@@ -2456,8 +2711,7 @@ async function toggleReminderOccurrenceCompletion(reminderId, occDate) {
     const endStr = rem.endDate || DEFAULT_REMINDER_END_DATE;
 
     if (!isCurrentlyCompletedToday) {
-      // Mark completed on todayStr (the day it was marked) instead of the upcoming target instance
-      const pastOccs = occs.filter(o => o.date < todayStr);
+      const pastOccs = occs.filter(o => o.date < todayStr).map(o => ({ ...o, completed: true }));
       pastOccs.push({ date: todayStr, completed: true });
 
       const repeatsEnabled = rem.repeats !== undefined ? Boolean(rem.repeats) : true;
@@ -2468,7 +2722,6 @@ async function toggleReminderOccurrenceCompletion(reminderId, occDate) {
       }
       rem.occurrences = [...pastOccs, ...futureOccs];
     } else {
-      // Undo completion on todayStr and restore target cadence from today
       const pastOccs = occs.filter(o => o.date < todayStr);
       const repeatsEnabled = rem.repeats !== undefined ? Boolean(rem.repeats) : true;
       const restoredOccs = repeatsEnabled
@@ -2491,7 +2744,7 @@ async function toggleReminderOccurrenceCompletion(reminderId, occDate) {
     return;
   }
 
-  // Standard reminder or routine on Today
+  // Standard reminder, routine on Today, or specific instance date in Day View
   rem.occurrences = getReminderOccurrenceDates(rem).map(occ =>
     occ.date === occDate ? { ...occ, completed: !occ.completed } : occ
   );
@@ -2560,6 +2813,7 @@ async function duplicateReminderItem(reminder) {
     aspect: reminder.aspect || 'Daily',
     weeksInterval: reminder.weeksInterval || 1,
     days: Array.isArray(reminder.days) ? [...reminder.days] : [],
+    sortOrder: (Number(reminder.sortOrder) || 0) + 1,
     occurrences: []
   };
   copy.occurrences = generateReminderOccurrences(copy);
@@ -2576,15 +2830,12 @@ function getNearestReminderInstanceDate(reminder) {
     .sort((a, b) => a.date.localeCompare(b.date));
   if (!occs.length) return today;
 
-  // Prefer nearest uncompleted instance on or after today
   const upcomingUncompleted = occs.find(o => o.date >= todayStr && !o.completed);
   if (upcomingUncompleted) return parseLocalDate(upcomingUncompleted.date);
 
-  // Fallback to any instance on or after today
   const upcomingAny = occs.find(o => o.date >= todayStr);
   if (upcomingAny) return parseLocalDate(upcomingAny.date);
 
-  // Otherwise nearest past instance (closest to today)
   let nearestPast = occs[occs.length - 1];
   let bestDiff = Math.abs(diffDaysLocal(parseLocalDate(nearestPast.date), today));
   for (const o of occs) {
@@ -2678,6 +2929,95 @@ async function renderReminderHabitCalendarModal() {
   document.getElementById('habit-total-done').textContent = String(totalDoneCount);
 }
 
+// --- ASPECT HIDE & REORDER HELPERS (Requirements 3 & 4) ---
+async function hideAspect(aspectName) {
+  if (!aspectName) return;
+  if (!hiddenAspects.includes(aspectName)) {
+    hiddenAspects.push(aspectName);
+    await setMeta('hiddenAspects', hiddenAspects);
+  }
+  if (currentAspect === aspectName) {
+    currentAspect = 'All';
+  }
+  if (expandedReminderAspect === aspectName) {
+    expandedReminderAspect = null;
+  }
+  renderReminders();
+}
+
+async function unhideAspect(aspectName) {
+  hiddenAspects = hiddenAspects.filter(a => a !== aspectName);
+  await setMeta('hiddenAspects', hiddenAspects);
+  renderReminders();
+}
+
+async function moveAspectOrder(aspectName, direction) {
+  const visibleAspects = aspectOrder.filter(a => !hiddenAspects.includes(a));
+  const idx = visibleAspects.indexOf(aspectName);
+  if (idx === -1) return;
+  const swapIdx = idx + direction;
+  if (swapIdx < 0 || swapIdx >= visibleAspects.length) return;
+  const targetName = visibleAspects[swapIdx];
+
+  const fullIdxA = aspectOrder.indexOf(aspectName);
+  const fullIdxB = aspectOrder.indexOf(targetName);
+  if (fullIdxA !== -1 && fullIdxB !== -1) {
+    const tmp = aspectOrder[fullIdxA];
+    aspectOrder[fullIdxA] = aspectOrder[fullIdxB];
+    aspectOrder[fullIdxB] = tmp;
+    await setMeta('aspectOrder', aspectOrder);
+  }
+  renderReminders();
+}
+
+async function reorderAspectByDrop(draggedAspect, targetAspect) {
+  if (!draggedAspect || !targetAspect || draggedAspect === targetAspect) return;
+  const fromIdx = aspectOrder.indexOf(draggedAspect);
+  const toIdx = aspectOrder.indexOf(targetAspect);
+  if (fromIdx === -1 || toIdx === -1) return;
+  const [moved] = aspectOrder.splice(fromIdx, 1);
+  aspectOrder.splice(toIdx, 0, moved);
+  await setMeta('aspectOrder', aspectOrder);
+  renderReminders();
+}
+
+async function moveReminderOrderWithinAspect(aspectName, reminderId, direction) {
+  const reminders = await getAll('reminders');
+  const group = reminders
+    .filter(r => (r.aspect || 'Daily') === aspectName)
+    .sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0));
+  const idx = group.findIndex(r => r.id == reminderId);
+  if (idx === -1) return;
+  const swapIdx = idx + direction;
+  if (swapIdx < 0 || swapIdx >= group.length) return;
+  const tmp = group[idx];
+  group[idx] = group[swapIdx];
+  group[swapIdx] = tmp;
+  for (let i = 0; i < group.length; i++) {
+    group[i].sortOrder = i + 1;
+    await saveItem('reminders', group[i]);
+  }
+  renderReminders();
+}
+
+async function reorderRemindersInAspectByDrop(aspectName, draggedRemId, targetRemId) {
+  if (String(draggedRemId) === String(targetRemId)) return;
+  const reminders = await getAll('reminders');
+  const group = reminders
+    .filter(r => (r.aspect || 'Daily') === aspectName)
+    .sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0));
+  const fromIdx = group.findIndex(r => String(r.id) === String(draggedRemId));
+  const toIdx = group.findIndex(r => String(r.id) === String(targetRemId));
+  if (fromIdx === -1 || toIdx === -1) return;
+  const [moved] = group.splice(fromIdx, 1);
+  group.splice(toIdx, 0, moved);
+  for (let i = 0; i < group.length; i++) {
+    group[i].sortOrder = i + 1;
+    await saveItem('reminders', group[i]);
+  }
+  renderReminders();
+}
+
 function toggleReminderAspectAccordion(aspectName) {
   expandedReminderAspect = expandedReminderAspect === aspectName ? null : aspectName;
   renderReminders();
@@ -2687,37 +3027,134 @@ async function renderReminders() {
   const reminders = await getAll('reminders');
   customAspects = [...new Set(['Daily', 'People', ...reminders.map(r => r.aspect).filter(Boolean), ...customAspects])];
 
+  // Keep aspectOrder synchronized with customAspects
+  customAspects.forEach(a => {
+    if (!aspectOrder.includes(a)) aspectOrder.push(a);
+  });
+  aspectOrder = aspectOrder.filter(a => customAspects.includes(a));
+
+  const visibleOrderedAspects = aspectOrder.filter(a => !hiddenAspects.includes(a));
+
+  const reorderBtn = document.getElementById('toggle-reminder-reorder-btn');
+  if (reorderBtn) {
+    reorderBtn.classList.toggle('active-reorder', isReminderReorderMode);
+    reorderBtn.textContent = isReminderReorderMode ? 'Done' : 'Reorder';
+  }
+
+  // Hidden aspects badge & drawer
+  const hiddenBtn = document.getElementById('toggle-hidden-aspects-btn');
+  const hiddenDrawer = document.getElementById('hidden-aspects-drawer');
+  if (hiddenBtn && hiddenDrawer) {
+    if (hiddenAspects.length > 0) {
+      hiddenBtn.classList.remove('hidden');
+      hiddenBtn.textContent = `Hidden (${hiddenAspects.length})`;
+      hiddenDrawer.innerHTML = `
+        <div class="hidden-aspects-drawer-title">Hidden Aspects (tap to unhide)</div>
+        <div class="hidden-aspects-list">
+          ${hiddenAspects.map(ha => `
+            <button type="button" class="hidden-aspect-pill" onclick="unhideAspect('${escapeJsArg(ha)}')">
+              <span>${escapeHtml(ha)}</span>
+              <span style="color:var(--mint-dark); font-weight:700;">+ Show</span>
+            </button>
+          `).join('')}
+        </div>
+      `;
+    } else {
+      hiddenBtn.classList.add('hidden');
+      hiddenDrawer.classList.add('hidden');
+      hiddenDrawer.innerHTML = '';
+    }
+  }
+
+  if (currentAspect !== 'All' && hiddenAspects.includes(currentAspect)) {
+    currentAspect = 'All';
+  }
+
   const chipsContainer = document.getElementById('aspect-chips');
-  chipsContainer.innerHTML = ['All', ...customAspects].map(a => `
+  chipsContainer.innerHTML = ['All', ...visibleOrderedAspects].map(a => `
     <div class="chip ${currentAspect === a ? 'active' : ''}" onclick="selectAspect('${escapeJsArg(a)}')">${escapeHtml(a)}</div>
   `).join('');
 
   const curAspectVal = document.getElementById('reminder-aspect')?.value;
   if (!curAspectVal || !customAspects.includes(curAspectVal)) {
-    setDropdownValue('reminder-aspect-search', 'reminder-aspect', customAspects[0] || 'Daily');
+    setDropdownValue('reminder-aspect-search', 'reminder-aspect', visibleOrderedAspects[0] || customAspects[0] || 'Daily');
   }
 
   const remindersList = document.getElementById('reminders-list');
   remindersList.innerHTML = '';
 
   const aspectsToRender = currentAspect === 'All'
-    ? customAspects
+    ? visibleOrderedAspects
     : [currentAspect];
 
+  let draggedAspectName = null;
+
   aspectsToRender.forEach(aspectName => {
-    const groupReminders = reminders.filter(r => (r.aspect || 'Daily') === aspectName);
+    const groupReminders = reminders
+      .filter(r => (r.aspect || 'Daily') === aspectName)
+      .sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0));
     const isExpanded = expandedReminderAspect === aspectName;
 
     const groupBox = document.createElement('div');
     groupBox.className = 'aspect-group';
+    groupBox.dataset.aspectName = aspectName;
 
     const groupHeader = document.createElement('div');
     groupHeader.className = 'aspect-group-header';
-    groupHeader.innerHTML = `
-      <span>${escapeHtml(aspectName)} (${groupReminders.length})</span>
-      <span>${isExpanded ? '▾' : '▸'}</span>
-    `;
+
+    const titleSpan = document.createElement('span');
+    titleSpan.textContent = `${aspectName} (${groupReminders.length})`;
+    groupHeader.appendChild(titleSpan);
+
+    if (isReminderReorderMode && !isExpanded) {
+      // Requirement 4: Reorder collapsed aspect headers
+      groupBox.draggable = true;
+      const headerControls = document.createElement('div');
+      headerControls.className = 'reorder-controls';
+      headerControls.innerHTML = `
+        <button type="button" class="reorder-arrow-btn" title="Move Aspect Up" aria-label="Move Aspect Up">&uarr;</button>
+        <button type="button" class="reorder-arrow-btn" title="Move Aspect Down" aria-label="Move Aspect Down">&darr;</button>
+        <span class="drag-handle-pill" title="Drag to reorder">&#9776;</span>
+      `;
+      const [upBtn, downBtn] = headerControls.querySelectorAll('.reorder-arrow-btn');
+      upBtn.addEventListener('click', (e) => { e.stopPropagation(); moveAspectOrder(aspectName, -1); });
+      downBtn.addEventListener('click', (e) => { e.stopPropagation(); moveAspectOrder(aspectName, 1); });
+      groupHeader.appendChild(headerControls);
+
+      groupBox.addEventListener('dragstart', (e) => {
+        if (e.target !== groupBox) return;
+        draggedAspectName = aspectName;
+        groupBox.classList.add('dragging-item');
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+      });
+      groupBox.addEventListener('dragend', () => {
+        groupBox.classList.remove('dragging-item');
+        remindersList.querySelectorAll('.aspect-group').forEach(el => el.classList.remove('drag-over-target'));
+      });
+      groupBox.addEventListener('dragover', (e) => {
+        if (!draggedAspectName) return;
+        e.preventDefault();
+        groupBox.classList.add('drag-over-target');
+      });
+      groupBox.addEventListener('dragleave', () => {
+        groupBox.classList.remove('drag-over-target');
+      });
+      groupBox.addEventListener('drop', async (e) => {
+        if (!draggedAspectName) return;
+        e.preventDefault();
+        groupBox.classList.remove('drag-over-target');
+        await reorderAspectByDrop(draggedAspectName, aspectName);
+        draggedAspectName = null;
+      });
+    } else {
+      const chevronSpan = document.createElement('span');
+      chevronSpan.textContent = isExpanded ? '▾' : '▸';
+      groupHeader.appendChild(chevronSpan);
+    }
+
     groupHeader.addEventListener('click', () => toggleReminderAspectAccordion(aspectName));
+    // Requirement 3 & 4: Long press on aspect header opens options to Hide Aspect or Reorder
+    addLongPressHandler(groupHeader, () => openActionModal('aspectHeader', { aspectName }));
     groupBox.appendChild(groupHeader);
 
     const groupBody = document.createElement('div');
@@ -2726,6 +3163,7 @@ async function renderReminders() {
     if (!groupReminders.length) {
       groupBody.innerHTML = `<div class="text-muted" style="font-size:13px;">No reminders in ${escapeHtml(aspectName)}.</div>`;
     } else {
+      let draggedRemId = null;
       groupReminders.forEach(r => {
         const scorePct = getReminderCompletionScoreThroughYesterday(r);
         const mode = getReminderMode(r);
@@ -2734,12 +3172,65 @@ async function renderReminders() {
           : (mode === 'alert' ? '<span class="alert-badge">Alert</span>' : '');
         const row = document.createElement('div');
         row.className = 'list-item reminder-list-row';
-        row.innerHTML = `
-          <div class="item-title">${escapeHtml(r.title)}${modeBadge}</div>
-          <span class="reminder-completion-score">${scorePct}%</span>
-        `;
-        row.addEventListener('click', () => openReminderHabitCalendar(r.id));
-        addLongPressHandler(row, () => openActionModal('reminders', r));
+        row.dataset.reminderId = String(r.id);
+
+        const titleDiv = document.createElement('div');
+        titleDiv.className = 'item-title';
+        titleDiv.innerHTML = `${escapeHtml(r.title)}${modeBadge}`;
+        row.appendChild(titleDiv);
+
+        if (isReminderReorderMode) {
+          // Requirement 4: Reorder individual reminders inside the aspect tab
+          row.draggable = true;
+          const remControls = document.createElement('div');
+          remControls.className = 'reorder-controls';
+          remControls.innerHTML = `
+            <button type="button" class="reorder-arrow-btn" title="Move Up" aria-label="Move Up">&uarr;</button>
+            <button type="button" class="reorder-arrow-btn" title="Move Down" aria-label="Move Down">&darr;</button>
+            <span class="drag-handle-pill" title="Drag to reorder">&#9776;</span>
+          `;
+          const [upBtn, downBtn] = remControls.querySelectorAll('.reorder-arrow-btn');
+          upBtn.addEventListener('click', (e) => { e.stopPropagation(); moveReminderOrderWithinAspect(aspectName, r.id, -1); });
+          downBtn.addEventListener('click', (e) => { e.stopPropagation(); moveReminderOrderWithinAspect(aspectName, r.id, 1); });
+          row.appendChild(remControls);
+
+          row.addEventListener('dragstart', (e) => {
+            e.stopPropagation();
+            draggedRemId = r.id;
+            row.classList.add('dragging-item');
+            if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+          });
+          row.addEventListener('dragend', () => {
+            row.classList.remove('dragging-item');
+            groupBody.querySelectorAll('.reminder-list-row').forEach(el => el.classList.remove('drag-over-target'));
+          });
+          row.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            row.classList.add('drag-over-target');
+          });
+          row.addEventListener('dragleave', () => {
+            row.classList.remove('drag-over-target');
+          });
+          row.addEventListener('drop', async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            row.classList.remove('drag-over-target');
+            if (draggedRemId !== null) {
+              await reorderRemindersInAspectByDrop(aspectName, draggedRemId, r.id);
+              draggedRemId = null;
+            }
+          });
+        } else {
+          const scoreSpan = document.createElement('span');
+          scoreSpan.className = 'reminder-completion-score';
+          scoreSpan.textContent = `${scorePct}%`;
+          row.appendChild(scoreSpan);
+
+          row.addEventListener('click', () => openReminderHabitCalendar(r.id));
+          addLongPressHandler(row, () => openActionModal('reminders', r));
+        }
+
         groupBody.appendChild(row);
       });
     }
@@ -2762,6 +3253,10 @@ function addAspectPrompt(prefill = '') {
   if (name && name.trim()) {
     const clean = name.trim();
     if (!customAspects.includes(clean)) customAspects.push(clean);
+    if (!aspectOrder.includes(clean)) aspectOrder.push(clean);
+    hiddenAspects = hiddenAspects.filter(a => a !== clean);
+    setMeta('hiddenAspects', hiddenAspects);
+    setMeta('aspectOrder', aspectOrder);
     currentAspect = clean;
     expandedReminderAspect = clean;
     setDropdownValue('reminder-aspect-search', 'reminder-aspect', clean);
@@ -2792,15 +3287,22 @@ async function handleReminderSubmit(e) {
   if (aspectVal && !customAspects.includes(aspectVal)) {
     customAspects.push(aspectVal);
   }
+  if (aspectVal && !aspectOrder.includes(aspectVal)) {
+    aspectOrder.push(aspectVal);
+    await setMeta('aspectOrder', aspectOrder);
+  }
 
+  const existingAll = await getAll('reminders');
   let existingOccurrences = [];
   let linkedPersonId = undefined;
+  let sortOrder = existingAll.reduce((m, r) => Math.max(m, Number(r.sortOrder) || 0), 0) + 1;
+
   if (id) {
-    const existingAll = await getAll('reminders');
     const found = existingAll.find(item => item.id == parseInt(id, 10));
     if (found) {
       if (Array.isArray(found.occurrences)) existingOccurrences = found.occurrences;
       if (found.linkedPersonId !== undefined) linkedPersonId = found.linkedPersonId;
+      if (found.sortOrder !== undefined) sortOrder = found.sortOrder;
     }
   }
 
@@ -2822,6 +3324,7 @@ async function handleReminderSubmit(e) {
     monthlyWeekday,
     aspect: aspectVal,
     days: selectedDays,
+    sortOrder,
     occurrences: existingOccurrences
   };
   if (linkedPersonId !== undefined) {
@@ -3057,7 +3560,7 @@ async function renderPeople() {
       );
       if (incomingOwner) {
         const incRel = incomingOwner.relationships.find(r => String(r.targetId) === String(p.id));
-        resolvedRelLabel = getInverseRelationshipLabel(incRel.relName, incomingOwner, p);
+        resolvedRelLabel = getInverseRelationshipLabel(incRel.relName);
       }
     }
     const primaryRel = resolvedRelLabel || (p.type || 'General');
@@ -3116,7 +3619,6 @@ function addDynamicField(containerId, name, value = '') {
   container.appendChild(row);
 }
 
-// Searchable relationship person picker row
 function createSearchableRelationshipRowHtml({ targetId = '', targetName = '', relName = '', rowIndex = 0, mode = 'modal' }) {
   const uid = `${mode}-rel-${rowIndex}-${Math.random().toString(36).slice(2, 6)}`;
   return `
@@ -3425,7 +3927,7 @@ function showPersonDetails(p, allPeople, tasks, events, allReminders = []) {
 
       <div class="person-box-section">
         <h4>Associated Tasks</h4>
-        ${personTasks.length ? personTasks.map(t => `<p>• ${escapeHtml(t.title)} (${escapeHtml(t.deadline)})</p>`).join('') : '<p class="text-muted">None</p>'}
+        ${personTasks.length ? personTasks.map(t => `<p>• ${escapeHtml(t.title)} [${escapeHtml(t.subType || 'General')}]</p>`).join('') : '<p class="text-muted">None</p>'}
       </div>
 
       <div class="person-box-section">
@@ -3450,7 +3952,6 @@ function showPersonDetails(p, allPeople, tasks, events, allReminders = []) {
     return;
   }
 
-  // View Mode - Combine explicit relationships + any incoming reciprocal relationships
   const combinedRels = [];
   const seenRelTargetIds = new Set();
   if (Array.isArray(p.relationships)) {
@@ -3468,7 +3969,7 @@ function showPersonDetails(p, allPeople, tasks, events, allReminders = []) {
       seenRelTargetIds.add(String(other.id));
       combinedRels.push({
         targetId: String(other.id),
-        relName: getInverseRelationshipLabel(match.relName, other, p)
+        relName: getInverseRelationshipLabel(match.relName)
       });
     }
   });
@@ -3532,7 +4033,7 @@ function showPersonDetails(p, allPeople, tasks, events, allReminders = []) {
 
     <div class="person-box-section">
       <h4>Associated Tasks</h4>
-      ${personTasks.length ? personTasks.map(t => `<p>• ${escapeHtml(t.title)} (${escapeHtml(t.deadline)})</p>`).join('') : '<p class="text-muted">None</p>'}
+      ${personTasks.length ? personTasks.map(t => `<p>• ${escapeHtml(t.title)} [${escapeHtml(t.subType || 'General')}]</p>`).join('') : '<p class="text-muted">None</p>'}
     </div>
 
     <div class="person-box-section">
@@ -3579,7 +4080,7 @@ async function enterDirectPersonEdit(personId) {
       seenTargets.add(String(other.id));
       mergedRels.push({
         targetId: String(other.id),
-        relName: getInverseRelationshipLabel(incoming.relName, other, p)
+        relName: getInverseRelationshipLabel(incoming.relName)
       });
     }
   });
@@ -3814,7 +4315,7 @@ async function deletePersonFromDetails(id) {
   }
 }
 
-// --- LONG PRESS & EDIT / DELETE ---
+// --- LONG PRESS & EDIT / DELETE / HIDE / SORT ---
 function addLongPressHandler(element, callback) {
   let timer;
   element.addEventListener('touchstart', (e) => {
@@ -3838,13 +4339,44 @@ function openActionModal(storeName, item) {
     tasks: 'Manage Task',
     events: 'Manage Event',
     reminders: 'Manage Reminder',
-    dayLogs: 'Manage Log Entry'
+    dayLogs: 'Manage Log Entry',
+    aspectHeader: `Aspect: ${item.aspectName}`
   };
   document.getElementById('action-modal-title').textContent =
     titleMap[storeName] || `Manage ${storeName.slice(0, -1)}`;
+
+  const isAspect = storeName === 'aspectHeader';
+  const isSortCapable = storeName === 'tasks' || storeName === 'reminders' || isAspect;
+
   document.getElementById('action-create-event-btn')?.classList.toggle('hidden', storeName !== 'people');
+  document.getElementById('action-hide-aspect-btn')?.classList.toggle('hidden', !isAspect);
+  document.getElementById('action-sort-mode-btn')?.classList.toggle('hidden', !isSortCapable);
+  document.getElementById('action-edit-btn')?.classList.toggle('hidden', isAspect);
   document.getElementById('action-duplicate-btn')?.classList.toggle('hidden', storeName !== 'reminders');
+  document.getElementById('action-delete-btn')?.classList.toggle('hidden', isAspect);
   document.getElementById('action-modal').classList.remove('hidden');
+}
+
+async function handleLongPressHideAspect() {
+  if (!selectedLongPressItem || selectedLongPressItem.storeName !== 'aspectHeader') return;
+  const { aspectName } = selectedLongPressItem.item;
+  document.getElementById('action-modal').classList.add('hidden');
+  selectedLongPressItem = null;
+  await hideAspect(aspectName);
+}
+
+function handleLongPressSortMode() {
+  if (!selectedLongPressItem) return;
+  const { storeName } = selectedLongPressItem;
+  document.getElementById('action-modal').classList.add('hidden');
+  selectedLongPressItem = null;
+  if (storeName === 'tasks') {
+    isTaskReorderMode = !isTaskReorderMode;
+    renderTasks();
+  } else if (storeName === 'reminders' || storeName === 'aspectHeader') {
+    isReminderReorderMode = !isReminderReorderMode;
+    renderReminders();
+  }
 }
 
 function handleLongPressCreateEvent() {
@@ -3948,9 +4480,9 @@ async function editItem(storeName, item) {
     const proj = item.project || 'Default Tasks';
     if (!customProjects.includes(proj)) customProjects.push(proj);
     setDropdownValue('task-project-search', 'task-project', proj);
-    document.getElementById('task-deadline-type').value = item.deadlineType || inferDeadlineType(item.deadline);
-    updateTaskDeadlineInput();
-    document.getElementById('task-deadline-val').value = item.deadline;
+    const subType = item.subType || 'General';
+    if (!customTaskSubTypes.includes(subType)) customTaskSubTypes.push(subType);
+    setDropdownValue('task-subtype-search', 'task-subtype', subType);
     document.getElementById('task-modal')?.classList.remove('hidden');
   } else if (storeName === 'events') {
     document.getElementById('event-modal-heading').textContent = 'Edit Event';
@@ -4012,281 +4544,69 @@ async function editItem(storeName, item) {
       document.getElementById('monthly-weekday-select').value = String(item.monthlyWeekday !== undefined ? item.monthlyWeekday : startObj.getDay());
     }
 
-    const asp = item.aspect || 'Daily';
-    if (!customAspects.includes(asp)) customAspects.push(asp);
-    setDropdownValue('reminder-aspect-search', 'reminder-aspect', asp);
-    const activeDays = Array.isArray(item.days) ? item.days : [];
+    const aspectVal = item.aspect || 'Daily';
+    if (!customAspects.includes(aspectVal)) customAspects.push(aspectVal);
+    setDropdownValue('reminder-aspect-search', 'reminder-aspect', aspectVal);
     document.querySelectorAll('.day-chip').forEach(chip => {
-      chip.classList.toggle('selected', activeDays.includes(parseInt(chip.dataset.day, 10)));
+      chip.classList.toggle('selected', Array.isArray(item.days) && item.days.includes(parseInt(chip.dataset.day, 10)));
     });
     document.getElementById('reminder-modal')?.classList.remove('hidden');
   } else if (storeName === 'people') {
-    await enterDirectPersonEdit(item.id);
-  }
-}
-
-// --- SETTINGS & BACKUP ---
-function downloadJsonFile(jsonText, filename = BACKUP_FILENAME) {
-  const blob = new Blob([jsonText], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-}
-
-async function buildFullBackupPayload() {
-  const [tasks, events, reminders, people, dayLogs] = await Promise.all([
-    getAll('tasks'),
-    getAll('events'),
-    getAll('reminders'),
-    getAll('people'),
-    getAll('dayLogs')
-  ]);
-  return {
-    version: DB_VERSION,
-    exportedAt: new Date().toISOString(),
-    appName,
-    appDescription,
-    theme: currentTheme,
-    customProjects,
-    customAspects,
-    customPersonTypes,
-    customEventTypes,
-    tasks,
-    events,
-    reminders,
-    people,
-    dayLogs
-  };
-}
-
-async function applyBackupPayload(data) {
-  if (!data || typeof data !== 'object') throw new Error('Invalid backup data');
-  if (data.appName || data.appDescription) {
-    applyAppBranding(data.appName, data.appDescription);
-    await setMeta('appName', appName);
-    await setMeta('appDescription', appDescription);
-  }
-  if (data.theme) await applyTheme(data.theme);
-  if (Array.isArray(data.customProjects) && data.customProjects.length) {
-    customProjects = [...new Set(['Default Tasks', ...data.customProjects])];
-  }
-  if (Array.isArray(data.customAspects) && data.customAspects.length) {
-    customAspects = [...new Set(['Daily', 'People', ...data.customAspects])];
-  }
-  if (Array.isArray(data.customPersonTypes) && data.customPersonTypes.length) {
-    customPersonTypes = [...new Set(['General', ...data.customPersonTypes])];
-  }
-  if (Array.isArray(data.customEventTypes) && data.customEventTypes.length) {
-    customEventTypes = [...new Set(['Birthday', 'Anniversary', 'Death Anniversary', 'Other', ...data.customEventTypes])];
-    await setMeta('customEventTypes', customEventTypes);
-  }
-  for (const store of ['tasks', 'events', 'reminders', 'people']) {
-    if (Array.isArray(data[store])) {
-      for (const item of data[store]) await saveItem(store, item);
-    }
-  }
-  if (Array.isArray(data.people) && data.people.length > 0) {
-    const myselfCard = data.people.find(p => /\(Myself\)/i.test(p.name || '')) || data.people[0];
-    if (myselfCard && myselfCard.name) {
-      const cleanName = myselfCard.name.replace(/\s*\(Myself\)\s*$/i, '').trim();
-      if (cleanName) {
-        await setMeta('userDisplayName', cleanName);
-        await setMeta('firstInstanceCompleted', true);
-      }
-    }
-  }
-  if (Array.isArray(data.dayLogs)) {
-    for (const log of data.dayLogs) {
-      if (log && log.date) {
-        await putDayLogRecord({
-          date: log.date,
-          secDateKey: log.secDateKey || getSecondaryCalendarKey(parseLocalDate(log.date)),
-          entries: normalizeDayLogEntries(log)
-        });
-      }
-    }
-  }
-  renderAll();
-}
-
-async function verifyDirPermission(handle, mode = 'readwrite') {
-  if (!handle || !handle.queryPermission) return true;
-  const opts = { mode };
-  if ((await handle.queryPermission(opts)) === 'granted') return true;
-  if (handle.requestPermission && (await handle.requestPermission(opts)) === 'granted') return true;
-  return false;
-}
-
-async function initBackupSystem() {
-  const savedHandle = await getMeta('backupDirHandle');
-  if (savedHandle) backupDirHandle = savedHandle;
-  await refreshBackupStatusUI();
-  await runDailyAutoBackupIfNeeded();
-}
-
-async function refreshBackupStatusUI() {
-  const folderStatus = document.getElementById('backup-folder-status');
-  const lastRunStatus = document.getElementById('backup-last-run-status');
-  if (!folderStatus || !lastRunStatus) return;
-
-  if (backupDirHandle && backupDirHandle.name) {
-    folderStatus.textContent = `Default backup folder: ${backupDirHandle.name} (${BACKUP_FILENAME})`;
-  } else if (window.showDirectoryPicker) {
-    folderStatus.textContent = 'Default backup folder: Asked on first Push Backup';
-  } else {
-    folderStatus.textContent = 'Folder picker not supported in this browser; downloads backup file.';
-  }
-
-  const lastAutoDate = await getMeta('lastAutoBackupDate');
-  lastRunStatus.textContent = `Last daily auto-backup: ${lastAutoDate || 'Never'}`;
-}
-
-async function promptForDefaultBackupFolder() {
-  if (!window.showDirectoryPicker) return null;
-  try {
-    const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
-    backupDirHandle = handle;
-    await setMeta('backupDirHandle', handle);
-    await refreshBackupStatusUI();
-    return handle;
-  } catch (err) {
-    if (err && err.name !== 'AbortError') alert('Could not select default backup folder.');
-    return null;
-  }
-}
-
-async function pushBackupToFolder(isAuto = false) {
-  if (!isAuto && !backupDirHandle && window.showDirectoryPicker) {
-    const picked = await promptForDefaultBackupFolder();
-    if (!picked) return false;
-  }
-
-  if (!isAuto && !confirm('Push current app data to backup?')) {
-    return false;
-  }
-
-  const payload = await buildFullBackupPayload();
-  const jsonText = JSON.stringify(payload, null, 2);
-
-  if (backupDirHandle && await verifyDirPermission(backupDirHandle, 'readwrite')) {
-    try {
-      const fileHandle = await backupDirHandle.getFileHandle(BACKUP_FILENAME, { create: true });
-      const writable = await fileHandle.createWritable();
-      await writable.write(jsonText);
-      await writable.close();
-      if (!isAuto) alert(`Backup pushed to ${backupDirHandle.name}/${BACKUP_FILENAME}`);
-      return true;
-    } catch (_) {
-      if (!isAuto) alert('Failed to write backup to folder.');
-      return false;
-    }
-  }
-
-  if (!isAuto) downloadJsonFile(jsonText, BACKUP_FILENAME);
-  return false;
-}
-
-async function runDailyAutoBackupIfNeeded() {
-  const todayStr = toIsoDateStr(getTodayLocal());
-  const lastAutoDate = await getMeta('lastAutoBackupDate');
-  if (lastAutoDate === todayStr) return;
-
-  if (backupDirHandle && await verifyDirPermission(backupDirHandle, 'readwrite')) {
-    const ok = await pushBackupToFolder(true);
-    if (ok) {
-      await setMeta('lastAutoBackupDate', todayStr);
-      await refreshBackupStatusUI();
-    }
-  }
-}
-
-async function updateDataFromBackup() {
-  if (!confirm('Update app data from backup? This may overwrite existing records.')) return;
-  const tempInput = document.createElement('input');
-  tempInput.type = 'file';
-  tempInput.accept = '.json';
-  tempInput.addEventListener('change', handleFallbackBackupFileSelected);
-  tempInput.click();
-}
-
-async function handleFallbackBackupFileSelected(e) {
-  const file = e.target.files && e.target.files[0];
-  if (!file) return;
-  try {
-    await applyBackupPayload(JSON.parse(await file.text()));
-    alert('Data updated from backup file!');
-  } catch (_) {
-    alert('Invalid backup JSON file.');
-  }
-}
-
-function openShareBackupModal() {
-  document.getElementById('share-backup-modal')?.classList.remove('hidden');
-}
-
-async function shareBackupFile() {
-  const payload = await buildFullBackupPayload();
-  const jsonText = JSON.stringify(payload, null, 2);
-  const file = new File([jsonText], BACKUP_FILENAME, { type: 'application/json' });
-
-  if (typeof navigator.share === 'function') {
-    const shareDataWithFile = {
-      title: 'Rolodex Backup',
-      text: `Rolodex backup (${BACKUP_FILENAME})`,
-      files: [file]
+    const [people, tasks, events, reminders] = await Promise.all([
+      getAll('people'), getAll('tasks'), getAll('events'), getAll('reminders')
+    ]);
+    const freshPerson = people.find(p => p.id == item.id) || item;
+    isPersonDetailEditing = true;
+    personEditDraft = {
+      name: freshPerson.name || '',
+      type: freshPerson.type || 'General',
+      photo: freshPerson.photo || null,
+      reminderEnabled: Boolean(freshPerson.reminderEnabled),
+      reminderDays: freshPerson.reminderDays || 30,
+      phones: Array.isArray(freshPerson.phones) ? [...freshPerson.phones] : [],
+      emails: Array.isArray(freshPerson.emails) ? [...freshPerson.emails] : [],
+      relationships: Array.isArray(freshPerson.relationships) ? freshPerson.relationships.map(r => ({ ...r })) : [],
+      notesList: normalizePersonNotes(freshPerson)
     };
-
-    try {
-      if (!navigator.canShare || navigator.canShare({ files: [file] })) {
-        await navigator.share(shareDataWithFile);
-        return;
-      }
-      await navigator.share({
-        title: 'Rolodex Backup',
-        text: `${BACKUP_FILENAME}\n\n${jsonText}`
-      });
-      return;
-    } catch (err) {
-      if (err && err.name === 'AbortError') return;
-    }
+    showPersonDetails(freshPerson, people, tasks, events, reminders);
   }
-
-  downloadJsonFile(jsonText, BACKUP_FILENAME);
 }
 
-// --- PEOPLE SEARCH PICKERS (TASK & EVENT) ---
+// --- SEARCHABLE PEOPLE DROPDOWNS ---
 function setupTaskPersonSearch() {
   const searchInput = document.getElementById('task-assigned-search');
+  const hiddenInput = document.getElementById('task-assigned');
   const resultsDiv = document.getElementById('task-assigned-results');
-  if (!searchInput || !resultsDiv) return;
+  if (!searchInput || !hiddenInput || !resultsDiv) return;
 
   searchInput.addEventListener('input', () => {
     const query = searchInput.value.toLowerCase().trim();
     const people = window.cachedPeople || [];
+    if (!query) {
+      hiddenInput.value = '';
+      resultsDiv.classList.add('hidden');
+      return;
+    }
     const filtered = people.filter(p => p.name.toLowerCase().includes(query) || (p.code && p.code.toLowerCase().includes(query)));
-
     resultsDiv.innerHTML = filtered.length === 0
-      ? '<div class="search-result-item text-muted">No matches</div>'
-      : filtered.map(p => `
-          <div class="search-result-item" onclick="selectTaskPerson('${p.id}', '${escapeJsArg(p.name)}')">
-            ${escapeHtml(p.name)} (${escapeHtml(p.code)})
-          </div>
-        `).join('');
+      ? '<div class="search-result-item text-muted">No matching person</div>'
+      : filtered.map(p => `<div class="search-result-item" data-id="${p.id}" data-name="${escapeHtml(p.name)}">${escapeHtml(p.name)} (${escapeHtml(p.code)})</div>`).join('');
+
+    resultsDiv.querySelectorAll('.search-result-item[data-id]').forEach(el => {
+      el.addEventListener('click', () => {
+        hiddenInput.value = el.dataset.id;
+        searchInput.value = el.dataset.name;
+        resultsDiv.classList.add('hidden');
+      });
+    });
     resultsDiv.classList.remove('hidden');
   });
 
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('.searchable-select-container')) resultsDiv.classList.add('hidden');
+    if (!e.target.closest('#task-assigned-search') && !e.target.closest('#task-assigned-results')) {
+      resultsDiv.classList.add('hidden');
+    }
   });
-}
-
-function selectTaskPerson(id, name) {
-  document.getElementById('task-assigned').value = id;
-  document.getElementById('task-assigned-search').value = name;
-  document.getElementById('task-assigned-results').classList.add('hidden');
 }
 
 function setupEventPersonSearch() {
@@ -4297,30 +4617,45 @@ function setupEventPersonSearch() {
   searchInput.addEventListener('input', () => {
     const query = searchInput.value.toLowerCase().trim();
     const people = window.cachedPeople || [];
-    const filtered = people.filter(p => p.name.toLowerCase().includes(query) || (p.code && p.code.toLowerCase().includes(query)));
-
+    if (!query) {
+      resultsDiv.classList.add('hidden');
+      return;
+    }
+    const filtered = people.filter(p =>
+      !selectedEventPersons.includes(p.name) &&
+      (p.name.toLowerCase().includes(query) || (p.code && p.code.toLowerCase().includes(query)))
+    );
     resultsDiv.innerHTML = filtered.length === 0
-      ? '<div class="search-result-item text-muted">No matches</div>'
-      : filtered.map(p => `
-          <div class="search-result-item" onclick="addEventPersonTag('${escapeJsArg(p.name)}')">
-            ${escapeHtml(p.name)} (${escapeHtml(p.code)})
-          </div>
-        `).join('');
+      ? '<div class="search-result-item text-muted">No matching person</div>'
+      : filtered.map(p => `<div class="search-result-item" data-name="${escapeHtml(p.name)}">${escapeHtml(p.name)} (${escapeHtml(p.code)})</div>`).join('');
+
+    resultsDiv.querySelectorAll('.search-result-item[data-name]').forEach(el => {
+      el.addEventListener('click', () => {
+        const personName = el.dataset.name;
+        if (!selectedEventPersons.includes(personName)) {
+          selectedEventPersons.push(personName);
+          renderEventPersonTags();
+        }
+        searchInput.value = '';
+        resultsDiv.classList.add('hidden');
+      });
+    });
     resultsDiv.classList.remove('hidden');
   });
 
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('.searchable-multi-select')) resultsDiv.classList.add('hidden');
+    if (!e.target.closest('.searchable-multi-select')) {
+      resultsDiv.classList.add('hidden');
+    }
   });
 }
 
-function addEventPersonTag(name) {
-  if (!selectedEventPersons.includes(name)) {
-    selectedEventPersons.push(name);
-    renderEventPersonTags();
-  }
-  document.getElementById('event-person-search').value = '';
-  document.getElementById('event-person-results').classList.add('hidden');
+function renderEventPersonTags() {
+  const container = document.getElementById('event-selected-tags');
+  if (!container) return;
+  container.innerHTML = selectedEventPersons.map(name => `
+    <span class="tag-chip">${escapeHtml(name)} <span class="remove-tag" onclick="removeEventPersonTag('${escapeJsArg(name)}')">&times;</span></span>
+  `).join('');
 }
 
 function removeEventPersonTag(name) {
@@ -4328,853 +4663,1000 @@ function removeEventPersonTag(name) {
   renderEventPersonTags();
 }
 
-function renderEventPersonTags() {
-  const container = document.getElementById('event-selected-tags');
-  if (!container) return;
-  container.innerHTML = selectedEventPersons.map(n => `
-    <span class="tag-chip">${escapeHtml(n)} <span class="remove-tag" onclick="removeEventPersonTag('${escapeJsArg(n)}')">&times;</span></span>
-  `).join('');
+// --- DAY DETAILS MODAL & SWIPE-TO-CLOSE ---
+function setupSwipeToCloseModal(modalId) {
+  const modal = document.getElementById(modalId);
+  if (!modal) return;
+  const content = modal.querySelector('.swipeable-modal-content');
+  if (!content) return;
+
+  let startY = 0;
+  let currentY = 0;
+  let isDragging = false;
+
+  content.addEventListener('touchstart', (e) => {
+    if (content.scrollTop <= 0 && e.touches.length === 1) {
+      startY = e.touches[0].clientY;
+      currentY = startY;
+      isDragging = true;
+      content.classList.add('dragging');
+    }
+  }, { passive: true });
+
+  content.addEventListener('touchmove', (e) => {
+    if (!isDragging) return;
+    currentY = e.touches[0].clientY;
+    const deltaY = currentY - startY;
+    if (deltaY > 0 && content.scrollTop <= 0) {
+      content.style.transform = `translateY(${deltaY}px)`;
+      content.style.opacity = `${Math.max(0.35, 1 - deltaY / 320)}`;
+    }
+  }, { passive: true });
+
+  content.addEventListener('touchend', () => {
+    if (!isDragging) return;
+    isDragging = false;
+    content.classList.remove('dragging');
+    const deltaY = currentY - startY;
+    if (deltaY > 110) {
+      modal.classList.add('hidden');
+    }
+    content.style.transform = '';
+    content.style.opacity = '';
+  });
 }
 
+async function stepDayDetailsModal(deltaDays) {
+  const baseDate = activeDayModalDateStr ? parseLocalDate(activeDayModalDateStr) : getTodayLocal();
+  const nextDate = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + deltaDays);
+  const nextDateStr = toIsoDateStr(nextDate);
+  const dayName = getDayNameFromDate(nextDate);
+  await showDayDetails(dayName, nextDateStr, null, null, null, nextDate);
+}
 
-// --- @MENTION SEARCH & PERSON NOTES SYNC ---
-function extractMentionsFromText(text) {
-  if (!text) return [];
-  const people = (window.cachedPeople || [])
-    .filter(p => p && p.name)
-    .sort((a, b) => b.name.length - a.name.length);
-  const found = [];
+async function showDayDetails(dayName, dateStr, tasks, events, reminders, dateObj) {
+  activeDayModalDateStr = dateStr;
+  editingLogContext = null;
+  const localDate = dateObj ? parseLocalDate(dateObj) : parseLocalDate(dateStr);
+  const regKey = getRegularCalendarKey(localDate);
+  const secKey = getSecondaryCalendarKey(localDate);
+
+  const [allTasks, allEvents, allReminders] = await Promise.all([
+    tasks ? Promise.resolve(tasks) : getAll('tasks'),
+    events ? Promise.resolve(events) : getAll('events'),
+    reminders ? Promise.resolve(reminders) : getAll('reminders')
+  ]);
+
+  // Requirement 6: Show tasks completed on this specific day under the day in day view
+  const dayCompletedTasks = allTasks.filter(t => isTaskCompletedOnDate(t, dateStr));
+  // Requirement 1: Show events (including completed events on their day)
+  const dayEvents = allEvents.filter(ev => isEventOnDate(ev, localDate));
+
+  // Requirement 5: In day view in home tab for reminders, for any day the instance deadline is there
+  // ONLY show on that day and let me mark complete
+  const dayReminderEntries = [];
+  allReminders.forEach(r => {
+    const mode = getReminderMode(r);
+    const occs = getReminderOccurrencesOnDate(r, localDate);
+    occs.forEach(occ => {
+      dayReminderEntries.push({ reminder: r, occ, mode });
+    });
+  });
+
+  document.getElementById('day-modal-date-left').textContent = regKey;
+  document.getElementById('day-modal-day-center').textContent = dayName;
+  document.getElementById('day-modal-sec-right').textContent = secKey;
+
+  const dayToggle = document.getElementById('day-view-reminders-toggle');
+  if (dayToggle) dayToggle.checked = dayViewShowReminders;
+  const modeLbl = document.getElementById('day-view-mode-label');
+  if (modeLbl) modeLbl.textContent = dayViewShowReminders ? 'Reminders' : 'Tasks & Events';
+
+  const body = document.getElementById('day-modal-body');
+  body.innerHTML = '';
+
+  const topEditContainer = document.createElement('div');
+  topEditContainer.id = 'day-log-top-edit-container';
+  body.appendChild(topEditContainer);
+
+  if (dayViewShowReminders) {
+    const remSection = document.createElement('div');
+    const h4 = document.createElement('h4');
+    h4.textContent = 'Reminders Due on This Day';
+    h4.style.marginBottom = '8px';
+    remSection.appendChild(h4);
+
+    if (!dayReminderEntries.length) {
+      const p = document.createElement('p');
+      p.className = 'text-muted';
+      p.textContent = 'No reminders due on this day.';
+      remSection.appendChild(p);
+    } else {
+      const list = document.createElement('div');
+      list.style.display = 'flex';
+      list.style.flexDirection = 'column';
+      list.style.gap = '6px';
+
+      dayReminderEntries.forEach(entry => {
+        const r = entry.reminder;
+        const occ = entry.occ;
+        const rMode = entry.mode;
+        const row = document.createElement('div');
+        row.className = `occurrence-item ${occ.completed ? 'completed' : ''}`;
+
+        const left = document.createElement('label');
+        left.className = 'occurrence-left';
+
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = Boolean(occ.completed);
+        cb.addEventListener('change', () => toggleReminderOccurrenceCompletion(r.id, occ.date));
+
+        const span = document.createElement('span');
+        span.className = 'occurrence-label';
+        const badgeHtml = rMode === 'routine'
+          ? '<span class="routine-badge">Routine</span>'
+          : (rMode === 'alert' ? '<span class="alert-badge">Alert</span>' : '');
+        span.innerHTML = `${escapeHtml(r.title)} (${escapeHtml(r.aspect || 'Daily')}) ${badgeHtml}`;
+
+        left.appendChild(cb);
+        left.appendChild(span);
+        row.appendChild(left);
+        list.appendChild(row);
+      });
+
+      remSection.appendChild(list);
+    }
+    body.appendChild(remSection);
+  } else {
+    const teSection = document.createElement('div');
+
+    // Completed Tasks on this day
+    const h4Tasks = document.createElement('h4');
+    h4Tasks.textContent = 'Completed Tasks';
+    h4Tasks.style.marginBottom = '8px';
+    teSection.appendChild(h4Tasks);
+
+    if (!dayCompletedTasks.length) {
+      const p = document.createElement('p');
+      p.className = 'text-muted';
+      p.textContent = 'No tasks completed on this day.';
+      teSection.appendChild(p);
+    } else {
+      dayCompletedTasks.forEach(t => {
+        const tDiv = document.createElement('div');
+        tDiv.className = 'day-task-clickable completed';
+        tDiv.textContent = `✓ ${t.title} [${t.subType || 'General'}]`;
+        tDiv.title = 'Tap to mark incomplete';
+        tDiv.addEventListener('click', async () => {
+          await toggleTaskCompletionState(t.id, dateStr);
+        });
+        teSection.appendChild(tDiv);
+      });
+    }
+
+    // Events on this day (including completed events shown in day view)
+    const h4Events = document.createElement('h4');
+    h4Events.textContent = 'Events';
+    h4Events.style.marginTop = '12px';
+    h4Events.style.marginBottom = '8px';
+    teSection.appendChild(h4Events);
+
+    if (!dayEvents.length) {
+      const p = document.createElement('p');
+      p.className = 'text-muted';
+      p.textContent = 'None';
+      teSection.appendChild(p);
+    } else {
+      dayEvents.forEach(ev => {
+        const isDone = isEventCompletedForDate(ev, localDate);
+        const evRow = document.createElement('div');
+        evRow.className = `occurrence-item ${isDone ? 'completed' : ''}`;
+        evRow.style.marginBottom = '6px';
+        evRow.innerHTML = `
+          <label class="occurrence-left">
+            <input type="checkbox" ${isDone ? 'checked' : ''}>
+            <span class="occurrence-label">${escapeHtml(ev.type)}: ${escapeHtml(ev.persons ? ev.persons.join(', ') : '')}</span>
+          </label>
+        `;
+        evRow.querySelector('input')?.addEventListener('change', () => {
+          toggleEventCompletion(ev.id, dateStr);
+        });
+        teSection.appendChild(evRow);
+      });
+    }
+
+    body.appendChild(teSection);
+  }
+
+  const logRecord = await getDayLog(dateStr);
+  const logEntries = normalizeDayLogEntries(logRecord);
+  const logSection = document.createElement('div');
+  logSection.className = 'day-log-box';
+  logSection.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+      <h4>Day Log</h4>
+      <button type="button" class="btn-sm" id="add-day-log-btn">+ Log</button>
+    </div>
+    <div id="day-log-entries-list"></div>
+    <div id="day-log-editor-container"></div>
+  `;
+  body.appendChild(logSection);
+
+  renderDayLogEntriesList(dateStr, logEntries);
+
+  document.getElementById('add-day-log-btn').addEventListener('click', () => {
+    openNewDayLogInput('', null, dateStr, '');
+  });
+
+  document.getElementById('day-details-modal').classList.remove('hidden');
+}
+
+// --- DAY LOGS & @MENTION PEOPLE SYNC ---
+function getDayLog(dateStr) {
+  return new Promise((resolve) => {
+    if (!db || !db.objectStoreNames.contains('dayLogs')) return resolve(null);
+    const tx = db.transaction('dayLogs', 'readonly');
+    const req = tx.objectStore('dayLogs').get(dateStr);
+    req.onsuccess = () => resolve(req.result || null);
+  });
+}
+
+function putDayLogRecord(record) {
+  return new Promise((resolve) => {
+    if (!db || !db.objectStoreNames.contains('dayLogs')) return resolve();
+    const tx = db.transaction('dayLogs', 'readwrite');
+    const req = tx.objectStore('dayLogs').put(record);
+    req.onsuccess = () => resolve();
+  });
+}
+
+function normalizeDayLogEntries(record) {
+  if (!record) return [];
+  if (Array.isArray(record.entries)) {
+    return record.entries.map(e => ({
+      id: e.id || `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      text: e.text || '',
+      label: e.label || 'General',
+      createdAt: e.createdAt || record.updatedAt || Date.now(),
+      updatedAt: e.updatedAt || record.updatedAt || Date.now()
+    }));
+  }
+  if (record.text && record.text.trim()) {
+    return [{
+      id: 'legacy-entry-1',
+      text: record.text.trim(),
+      label: record.label || 'General',
+      createdAt: record.updatedAt || Date.now(),
+      updatedAt: record.updatedAt || Date.now()
+    }];
+  }
+  return [];
+}
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractMentionedPeopleFromText(text, peopleList) {
+  if (!text || !Array.isArray(peopleList) || !peopleList.length) return [];
   const lower = text.toLowerCase();
+  const matched = [];
+  const seen = new Set();
 
-  for (const p of people) {
-    const token = `@${p.name}`;
-    const tokenLower = token.toLowerCase();
-    let idx = 0;
-    while ((idx = lower.indexOf(tokenLower, idx)) !== -1) {
-      const beforeOk = idx === 0 || /\s/.test(text[idx - 1]);
-      const afterChar = text[idx + token.length] || '';
-      const afterOk = afterChar === '' || /[\s.,!?;:()\[\]]/.test(afterChar);
-      if (beforeOk && afterOk) {
-        found.push(text.slice(idx, idx + token.length));
-      }
-      idx += token.length;
+  const sortedPeople = [...peopleList]
+    .filter(p => p && p.name && p.name.trim())
+    .sort((a, b) => b.name.trim().length - a.name.trim().length);
+
+  for (const p of sortedPeople) {
+    const cleanName = p.name.trim();
+    const needle = `@${cleanName.toLowerCase()}`;
+    if (lower.includes(needle) && !seen.has(p.id)) {
+      seen.add(p.id);
+      matched.push(p);
     }
   }
-
-  // Also capture single-token @mentions separated by space
-  const singleRegex = /(?:^|\s)(@[A-Za-z0-9_.'-]+)(?=\s|$)/g;
-  let m;
-  while ((m = singleRegex.exec(text)) !== null) {
-    if (!found.some(f => f.toLowerCase() === m[1].toLowerCase())) {
-      found.push(m[1]);
-    }
-  }
-  return found;
+  return matched;
 }
 
-function formatTextWithMentionHighlights(text) {
+function formatLogTextWithMentionsHtml(text, peopleList) {
   const raw = String(text || '');
-  const people = (window.cachedPeople || [])
-    .filter(p => p && p.name)
-    .sort((a, b) => b.name.length - a.name.length);
+  const people = Array.isArray(peopleList) ? peopleList : [];
+  if (!people.length || !raw.includes('@')) return escapeHtml(raw);
 
-  if (!raw.includes('@')) return escapeHtml(raw);
+  const sortedPeople = [...people]
+    .filter(p => p && p.name && p.name.trim())
+    .sort((a, b) => b.name.trim().length - a.name.trim().length);
 
-  // Build non-overlapping ranges of matched @Person Name (terminated by space/punctuation/end)
-  const ranges = [];
-  const lower = raw.toLowerCase();
+  const patterns = sortedPeople.map(p => `@${escapeRegExp(p.name.trim())}`);
+  if (!patterns.length) return escapeHtml(raw);
 
-  for (const p of people) {
-    const needle = `@${p.name.toLowerCase()}`;
-    let pos = 0;
-    while ((pos = lower.indexOf(needle, pos)) !== -1) {
-      const end = pos + needle.length;
-      const beforeOk = pos === 0 || /\s/.test(raw[pos - 1]);
-      const afterChar = raw[end] || '';
-      const afterOk = afterChar === '' || /[\s.,!?;:()\[\]]/.test(afterChar);
-      if (beforeOk && afterOk && !ranges.some(r => pos < r.end && end > r.start)) {
-        ranges.push({ start: pos, end });
-      }
-      pos = end;
+  const regex = new RegExp(`(${patterns.join('|')})`, 'gi');
+  const parts = raw.split(regex);
+  return parts.map((part, idx) => {
+    if (idx % 2 === 1 && part.startsWith('@')) {
+      return `<span class="mention-tag-pill">${escapeHtml(part)}</span>`;
     }
-  }
-
-  // Fallback for any other @token separated by space
-  const tokenRegex = /(?:^|\s)(@[A-Za-z0-9_.'-]+)(?=\s|$)/g;
-  let m;
-  while ((m = tokenRegex.exec(raw)) !== null) {
-    const start = m.index + (m[0].length - m[1].length);
-    const end = start + m[1].length;
-    if (!ranges.some(r => start < r.end && end > r.start)) {
-      ranges.push({ start, end });
-    }
-  }
-
-  ranges.sort((a, b) => a.start - b.start);
-  let out = '';
-  let cursor = 0;
-  for (const r of ranges) {
-    out += escapeHtml(raw.slice(cursor, r.start));
-    out += `<span class="mention-tag-pill">${escapeHtml(raw.slice(r.start, r.end))}</span>`;
-    cursor = r.end;
-  }
-  out += escapeHtml(raw.slice(cursor));
-  return out;
+    return escapeHtml(part);
+  }).join('');
 }
 
 function attachAtMentionAutocomplete(textareaEl, dropdownEl) {
   if (!textareaEl || !dropdownEl || textareaEl.dataset.mentionBound === '1') return;
   textareaEl.dataset.mentionBound = '1';
 
-  const hideDropdown = () => dropdownEl.classList.add('hidden');
+  const closeDropdown = () => dropdownEl.classList.add('hidden');
 
-  const updateSuggestions = () => {
+  const updateDropdown = async () => {
     const pos = textareaEl.selectionStart || 0;
     const beforeCursor = textareaEl.value.slice(0, pos);
-    const match = beforeCursor.match(/(?:^|\s)@([^@\n]*)$/);
-    if (!match) {
-      hideDropdown();
+    const atIndex = beforeCursor.lastIndexOf('@');
+    if (atIndex === -1) {
+      closeDropdown();
+      return;
+    }
+    if (atIndex > 0 && !/\s/.test(beforeCursor[atIndex - 1])) {
+      closeDropdown();
+      return;
+    }
+    const query = beforeCursor.slice(atIndex + 1);
+    if (query.includes('\n') || query.length > 40) {
+      closeDropdown();
       return;
     }
 
-    const rawAfterAt = match[1];
-    const people = window.cachedPeople || [];
+    const people = window.cachedPeople || await getAll('people');
+    window.cachedPeople = people;
+    const qLower = query.toLowerCase();
+    const matches = people.filter(p =>
+      (p.name || '').toLowerCase().includes(qLower) ||
+      (p.code || '').toLowerCase().includes(qLower)
+    );
 
-    // The moment user enters a space after a matching person name (or single word without multi-word match), separate & close dropdown
-    if (/\s$/.test(rawAfterAt)) {
-      const typedTrimmed = rawAfterAt.trim().toLowerCase();
-      const exactPerson = people.find(p => (p.name || '').toLowerCase() === typedTrimmed);
-      const hasMultiWordMatch = people.some(p => (p.name || '').toLowerCase().startsWith(rawAfterAt.toLowerCase()));
-      if (exactPerson || !hasMultiWordMatch) {
-        hideDropdown();
-        return;
-      }
-    }
-
-    const query = rawAfterAt.toLowerCase().trim();
-    const filtered = people.filter(p =>
-      (p.name || '').toLowerCase().includes(query) ||
-      (p.code || '').toLowerCase().includes(query)
-    ).slice(0, 8);
-
-    if (!filtered.length) {
-      hideDropdown();
+    if (!matches.length) {
+      closeDropdown();
       return;
     }
 
-    dropdownEl.innerHTML = filtered.map(p => `
+    dropdownEl.innerHTML = matches.map(p => `
       <div class="mention-item" data-person-name="${escapeHtml(p.name)}">
         <span><strong>@${escapeHtml(p.name)}</strong></span>
         <span class="text-muted" style="font-size:11px;">${escapeHtml(p.code || '')}</span>
       </div>
     `).join('');
 
-    dropdownEl.querySelectorAll('.mention-item[data-person-name]').forEach(itemEl => {
-      itemEl.addEventListener('mousedown', (ev) => {
+    dropdownEl.querySelectorAll('.mention-item').forEach(item => {
+      item.addEventListener('mousedown', (ev) => {
         ev.preventDefault();
-        const chosenName = itemEl.dataset.personName;
-        const curPos = textareaEl.selectionStart || 0;
-        const pre = textareaEl.value.slice(0, curPos);
-        const post = textareaEl.value.slice(curPos);
-        const replacedPre = pre.replace(/((?:^|\s))@([^@\n]*)$/, `$1@${chosenName} `);
-        textareaEl.value = replacedPre + post;
-        const newCursor = replacedPre.length;
+        const name = item.dataset.personName;
+        const afterCursor = textareaEl.value.slice(pos);
+        const prefix = textareaEl.value.slice(0, atIndex);
+        const inserted = `@${name} `;
+        textareaEl.value = prefix + inserted + afterCursor;
+        const newPos = (prefix + inserted).length;
         textareaEl.focus();
-        textareaEl.setSelectionRange(newCursor, newCursor);
-        hideDropdown();
+        textareaEl.setSelectionRange(newPos, newPos);
+        closeDropdown();
       });
     });
 
     dropdownEl.classList.remove('hidden');
   };
 
-  textareaEl.addEventListener('input', updateSuggestions);
-  textareaEl.addEventListener('click', updateSuggestions);
-  textareaEl.addEventListener('keyup', (e) => {
-    if (e.key === 'Escape') hideDropdown();
-    else updateSuggestions();
+  textareaEl.addEventListener('input', updateDropdown);
+  textareaEl.addEventListener('click', updateDropdown);
+  textareaEl.addEventListener('blur', () => {
+    setTimeout(closeDropdown, 160);
   });
-  textareaEl.addEventListener('blur', () => setTimeout(hideDropdown, 160));
 }
 
-async function syncTaggedPeopleNotesFromLog(dateStr, logText) {
-  if (!logText || !logText.includes('@')) return;
+async function syncTaggedPeopleNotesFromLog(dateStr, text) {
   const people = await getAll('people');
-  if (!people.length) return;
+  window.cachedPeople = people;
+  const mentioned = extractMentionedPeopleFromText(text, people);
+  if (!mentioned.length) return;
 
-  const lowerText = logText.toLowerCase();
-  const formattedNote = `[${dateStr}] ${logText.trim()}`;
-
-  for (const person of people) {
-    if (!person.name) continue;
-    const mentionNeedle = `@${person.name.toLowerCase()}`;
-    const idx = lowerText.indexOf(mentionNeedle);
-    if (idx === -1) continue;
-
-    // Ensure word boundary after person name
-    const afterChar = lowerText.charAt(idx + mentionNeedle.length);
-    if (afterChar && /[a-z0-9_]/.test(afterChar)) continue;
-
-    const existingNotes = normalizePersonNotes(person);
-    if (existingNotes.some(n => n.text === formattedNote)) continue;
-
-    existingNotes.push({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      text: formattedNote,
-      createdAt: Date.now()
-    });
-    person.notesList = existingNotes;
-    person.notes = existingNotes.map(n => n.text).join('\n');
-    await saveItem('people', person);
+  const formattedNote = `[${dateStr}] ${text.trim()}`;
+  for (const person of mentioned) {
+    const notesList = normalizePersonNotes(person);
+    const alreadyExists = notesList.some(n => n.text.trim() === formattedNote);
+    if (!alreadyExists) {
+      notesList.push({
+        id: `log-${dateStr}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        text: formattedNote,
+        createdAt: Date.now()
+      });
+      person.notesList = notesList;
+      person.notes = notesList.map(n => n.text).join('\n');
+      await saveItem('people', person);
+    }
   }
-}
-
-// --- DAY LOGS & JOURNAL TIMELINE ---
-function normalizeDayLogEntries(dayLog) {
-  if (!dayLog) return [];
-  if (Array.isArray(dayLog.entries)) {
-    return dayLog.entries.map((entry, i) => ({
-      id: entry.id || `entry-${i}`,
-      text: entry.text || '',
-      label: entry.label || 'General',
-      createdAt: entry.createdAt || entry.updatedAt || Date.now(),
-      updatedAt: entry.updatedAt || entry.createdAt || Date.now()
-    }));
-  }
-  if (dayLog.notes) {
-    return [{
-      id: 'legacy-1',
-      text: dayLog.notes,
-      label: 'General',
-      createdAt: Date.now(),
-      updatedAt: Date.now()
-    }];
-  }
-  return [];
-}
-
-function formatEntryTime(ts) {
-  return new Date(ts || Date.now()).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 }
 
 function renderDayLogEntriesList(dateStr, entries) {
   const listEl = document.getElementById('day-log-entries-list');
   if (!listEl) return;
+  listEl.innerHTML = '';
 
   if (!entries.length) {
-    listEl.innerHTML = '<div class="text-muted" style="font-size:13px; padding:4px 0;">No logs added for this day.</div>';
+    listEl.innerHTML = '<p class="text-muted" style="font-size:13px;">No logs recorded for this day.</p>';
     return;
   }
 
-  listEl.innerHTML = '';
-  entries.forEach((entry) => {
+  const people = window.cachedPeople || [];
+
+  entries.forEach(entry => {
     const row = document.createElement('div');
     row.className = 'day-log-entry';
+    const timeLabel = new Date(entry.updatedAt || entry.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const formattedHtml = formatLogTextWithMentionsHtml(entry.text, people);
     row.innerHTML = `
       <div class="day-log-entry-header">
         <span class="journal-label-badge">${escapeHtml(entry.label || 'General')}</span>
-        <span class="text-muted" style="font-size:11px;">${escapeHtml(formatEntryTime(entry.createdAt))}</span>
+        <span class="text-muted" style="font-size:11px;">${timeLabel}</span>
       </div>
-      <div>${formatTextWithMentionHighlights(entry.text)}</div>
+      <div style="white-space:pre-wrap; user-select:text;">${formattedHtml}</div>
     `;
-    row.addEventListener('click', () => {
-      openNewDayLogInput(entry.text, entry.id, dateStr, entry.label || 'General');
-    });
-    addLongPressHandler(row, () => {
-      openActionModal('dayLogs', {
-        id: entry.id,
-        date: dateStr,
-        text: entry.text,
-        label: entry.label || 'General'
-      });
-    });
+    addLongPressHandler(row, () => openActionModal('dayLogs', {
+      id: entry.id,
+      date: dateStr,
+      text: entry.text,
+      label: entry.label || 'General'
+    }));
     listEl.appendChild(row);
   });
 }
 
-async function toggleTaskFinishedFromDayModal(taskId, dayName, dateStr, dayEvents, dayReminders, targetDateObj) {
-  const allTasks = await getAll('tasks');
-  const t = allTasks.find(item => item.id == taskId);
-  if (!t) return;
-  t.completed = !t.completed;
-  await saveItem('tasks', t);
-  renderTasks();
-  renderHome();
-  await showDayDetails(dayName, dateStr, allTasks, dayEvents, dayReminders, targetDateObj);
-}
+function openNewDayLogInput(initialText = '', entryId = null, targetDateStr = null, initialLabel = '') {
+  const dateStr = targetDateStr || activeDayModalDateStr || toIsoDateStr(getTodayLocal());
+  const topContainer = document.getElementById('day-log-top-edit-container');
+  const bottomContainer = document.getElementById('day-log-editor-container');
 
-function renderClickableTasksHtml(taskList, dayName, dateStr) {
-  if (!taskList.length) return '<p class="text-muted">None</p>';
-  return taskList.map(t => `
-    <div class="day-task-clickable ${t.completed ? 'completed' : ''}" onclick="toggleTaskFinishedFromDayModal(${t.id}, '${escapeJsArg(dayName)}', '${dateStr}', window._lastDayModalEvents || [], window._lastDayModalReminders || [], window._lastDayModalDateObj || null)">
-      ${t.completed ? '✓ ' : '• '}<strong>${escapeHtml(t.title)}</strong> [${escapeHtml(t.project)}]
-    </div>
-  `).join('');
-}
+  if (entryId && topContainer) {
+    if (bottomContainer) bottomContainer.innerHTML = '';
+    const people = window.cachedPeople || [];
+    const lockedPeople = extractMentionedPeopleFromText(initialText, people);
+    const lockedMentionsHtml = lockedPeople.length
+      ? `<div class="journal-locked-mentions-bar">
+           <span>Tagged (locked):</span>
+           ${lockedPeople.map(p => `<span class="mention-tag-pill">@${escapeHtml(p.name)}</span>`).join('')}
+         </div>`
+      : '';
 
-async function stepDayDetailsModal(deltaDays) {
-  if (!activeDayModalDateStr) return;
-  const current = parseLocalDate(activeDayModalDateStr);
-  const next = new Date(current.getFullYear(), current.getMonth(), current.getDate() + deltaDays);
-  const nextStr = toIsoDateStr(next);
-  await showDayDetails(getDayNameFromDate(next), nextStr, null, null, null, next);
-}
-
-async function showDayDetails(dayName, dateStr, allOrDayTasks, events, reminders, targetDateObj = null) {
-  activeDayModalDateStr = dateStr;
-  const modal = document.getElementById('day-details-modal');
-  const dateObj = targetDateObj ? parseLocalDate(targetDateObj) : parseLocalDate(dateStr);
-  const today = getTodayLocal();
-  const todayStr = toIsoDateStr(today);
-
-  const [allTasks, allEvents, allReminders] = await Promise.all([
-    Array.isArray(allOrDayTasks) ? Promise.resolve(allOrDayTasks) : getAll('tasks'),
-    Array.isArray(events) ? Promise.resolve(events) : getAll('events').then(list => list.filter(ev => isEventOnDate(ev, dateObj))),
-    Array.isArray(reminders) ? Promise.resolve(reminders) : getAll('reminders').then(list => list.filter(r => {
-      const mode = getReminderMode(r);
-      if (mode === 'alert') {
-        if (dateStr !== todayStr) return false;
-        return Boolean(getAlertStatusForToday(r, today));
-      }
-      return isReminderOnDate(r, dateObj);
-    }))
-  ]);
-
-  window._lastDayModalEvents = allEvents;
-  window._lastDayModalReminders = allReminders;
-  window._lastDayModalDateObj = dateObj;
-
-  const toggleEl = document.getElementById('day-view-reminders-toggle');
-  if (toggleEl) toggleEl.checked = dayViewShowReminders;
-  const modeLbl = document.getElementById('day-view-mode-label');
-  if (modeLbl) modeLbl.textContent = dayViewShowReminders ? 'Reminders' : 'Tasks & Events';
-
-  const dayOnlyTasks = allTasks.filter(t => isTaskOnDate(t, dateObj));
-  const dayOnlyIds = new Set(dayOnlyTasks.map(t => t.id));
-
-  const weekStart = getStartOfWeek(dateObj, 0);
-  const weekTasks = allTasks.filter(t => isTaskInWeek(t, weekStart) && !dayOnlyIds.has(t.id));
-  const weekIds = new Set(weekTasks.map(t => t.id));
-
-  const monthTasks = allTasks.filter(t => isTaskInMonth(t, dateObj) && !dayOnlyIds.has(t.id) && !weekIds.has(t.id));
-  const monthIds = new Set(monthTasks.map(t => t.id));
-
-  const quarterTasks = allTasks.filter(t =>
-    isTaskInQuarter(t, dateObj) && !dayOnlyIds.has(t.id) && !weekIds.has(t.id) && !monthIds.has(t.id)
-  );
-
-  const leftEl = document.getElementById('day-modal-date-left');
-  const centerEl = document.getElementById('day-modal-day-center');
-  const rightEl = document.getElementById('day-modal-sec-right');
-  if (leftEl) leftEl.textContent = getRegularCalendarKey(dateObj);
-  if (centerEl) centerEl.textContent = dayName;
-  if (rightEl) rightEl.textContent = getSecondaryCalendarKey(dateObj);
-
-  const dayLog = await getDayLog(dateStr);
-  const entries = normalizeDayLogEntries(dayLog);
-  editingLogContext = null;
-
-  let html = `
-    <div id="day-log-top-edit-container" class="day-log-top-edit-box hidden">
-      <h4 style="margin-bottom:6px; color:var(--mint-dark);">Edit Log Entry</h4>
-      <input type="text" id="day-log-top-label-input" placeholder="Custom label (e.g. Work, Health, Reflection)...">
-      <div class="mention-textarea-wrap">
-        <textarea id="day-log-top-input" class="day-log-textarea" placeholder="Edit log entry... (type @ to tag someone)"></textarea>
-        <div id="day-log-top-mention-dropdown" class="mention-dropdown hidden"></div>
-      </div>
-      <div class="day-log-actions">
-        <button type="button" id="save-day-log-top-btn" class="btn btn-primary btn-sm" onclick="saveTopDayLogEdit('${dateStr}')">Update Log</button>
-        <button type="button" id="cancel-day-log-top-btn" class="btn btn-secondary btn-sm" onclick="cancelDayLogEdit()">Cancel</button>
-      </div>
-    </div>
-  `;
-
-  if (dayViewShowReminders) {
-    html += `<h4>Reminders</h4>`;
-    if (!allReminders.length) {
-      html += '<p class="text-muted">None</p>';
-    } else {
-      html += '<div class="agenda-list">';
-      allReminders.forEach(r => {
-        const remMode = getReminderMode(r);
-        if (remMode === 'alert') {
-          if (dateStr === todayStr) {
-            const st = getAlertStatusForToday(r, today);
-            if (st && st.visible) {
-              const checkedAttr = st.completedToday ? 'checked' : '';
-              const daysTxt = st.daysSince === 1 ? '1 day since' : `${st.daysSince} days since`;
-              html += `
-                <div class="occurrence-item ${st.completedToday ? 'completed' : ''}">
-                  <label class="occurrence-left">
-                    <input type="checkbox" ${checkedAttr} onchange="toggleReminderOccurrenceCompletion(${r.id}, '${todayStr}')">
-                    <span class="occurrence-label"><strong>${escapeHtml(r.title)}</strong> (${daysTxt}) <span class="alert-badge">Alert</span></span>
-                  </label>
-                </div>
-              `;
-            }
-          }
-          return;
-        }
-
-        const occs = getReminderOccurrencesOnDate(r, dateObj);
-        occs.forEach(occ => {
-          const isRoutineNotToday = remMode === 'routine' && occ.date !== todayStr;
-          const checkedAttr = occ.completed ? 'checked' : '';
-          const disabledAttr = isRoutineNotToday ? 'disabled' : '';
-          const badgeHtml = remMode === 'routine' ? ' <span class="routine-badge">Routine</span>' : '';
-          html += `
-            <div class="occurrence-item ${occ.completed ? 'completed' : ''} ${isRoutineNotToday ? 'disabled-day' : ''}">
-              <label class="occurrence-left">
-                <input type="checkbox" ${checkedAttr} ${disabledAttr} onchange="toggleReminderOccurrenceCompletion(${r.id}, '${escapeJsArg(occ.date)}')">
-                <span class="occurrence-label"><strong>${escapeHtml(r.title)}</strong> (${escapeHtml(r.aspect || 'Daily')})${badgeHtml}</span>
-              </label>
-            </div>
-          `;
-        });
-      });
-      html += '</div>';
-    }
-  } else {
-    html += `<h4>Day Tasks</h4>${renderClickableTasksHtml(dayOnlyTasks, dayName, dateStr)}`;
-    html += `<h4 style="margin-top:10px;">Week Tasks</h4>${renderClickableTasksHtml(weekTasks, dayName, dateStr)}`;
-    html += `<h4 style="margin-top:10px;">Month Tasks</h4>${renderClickableTasksHtml(monthTasks, dayName, dateStr)}`;
-    html += `<h4 style="margin-top:10px;">Quarter Tasks</h4>${renderClickableTasksHtml(quarterTasks, dayName, dateStr)}`;
-    html += `<h4 style="margin-top:10px;">Events</h4>`;
-    html += allEvents.length
-      ? allEvents.map(ev => `<p>• ${escapeHtml(ev.type)}: ${escapeHtml(ev.persons ? ev.persons.join(', ') : '')}</p>`).join('')
-      : '<p class="text-muted">None</p>';
-  }
-
-  html += `
-    <div class="day-log-box">
-      <h4>Day Logs</h4>
-      <div id="day-log-entries-list"></div>
-      <div id="day-log-edit-form" style="margin-top:8px;">
-        <input type="text" id="day-log-label-input" placeholder="Custom label (e.g. Work, Health, Reflection)...">
-        <div class="mention-textarea-wrap">
-          <textarea id="day-log-input" class="day-log-textarea" placeholder="Write a log entry... (type @ to tag someone)"></textarea>
+    topContainer.innerHTML = `
+      <div class="day-log-top-edit-box">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+          <strong style="font-size:13px;">Edit Day Log</strong>
+          <span class="badge-mint">Editing</span>
+        </div>
+        <input type="text" id="day-log-label-input" value="${escapeHtml(initialLabel)}" placeholder="Label (e.g., General, Health, Work)..." style="margin-bottom:6px;">
+        ${lockedMentionsHtml}
+        <div class="mention-textarea-wrap" style="margin-top:6px;">
+          <textarea id="day-log-textarea" class="day-log-textarea" placeholder="Write log for this day... (type @ to tag someone)">${escapeHtml(initialText)}</textarea>
           <div id="day-log-mention-dropdown" class="mention-dropdown hidden"></div>
         </div>
         <div class="day-log-actions">
-          <button type="button" id="save-day-log-btn" class="btn btn-primary btn-sm" onclick="saveDayLogEntry('${dateStr}')">Save Log</button>
-          <button type="button" id="cancel-day-log-btn" class="btn btn-secondary btn-sm hidden" onclick="cancelDayLogEdit()">Cancel Edit</button>
+          <button type="button" class="btn btn-mint btn-sm" id="save-day-log-btn">Save Changes</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="cancel-day-log-btn">Cancel</button>
         </div>
       </div>
-    </div>
-  `;
-
-  document.getElementById('day-modal-body').innerHTML = html;
-  window.cachedPeople = await getAll('people');
-  attachAtMentionAutocomplete(
-    document.getElementById('day-log-input'),
-    document.getElementById('day-log-mention-dropdown')
-  );
-  attachAtMentionAutocomplete(
-    document.getElementById('day-log-top-input'),
-    document.getElementById('day-log-top-mention-dropdown')
-  );
-  renderDayLogEntriesList(dateStr, entries);
-  modal.classList.remove('hidden');
-}
-
-function openNewDayLogInput(prefillText = '', logId = null, dateStr = null, prefillLabel = '') {
-  editingLogContext = logId && dateStr ? { id: logId, date: dateStr } : null;
-  const topBox = document.getElementById('day-log-top-edit-container');
-  const topLabel = document.getElementById('day-log-top-label-input');
-  const topInput = document.getElementById('day-log-top-input');
-  const modalBody = document.getElementById('day-modal-body');
-  const modalContent = document.querySelector('#day-details-modal .modal-content');
-
-  if (editingLogContext && topBox && topInput) {
-    if (topLabel) topLabel.value = prefillLabel || '';
-    topInput.value = prefillText;
-    topBox.classList.remove('hidden');
-    if (modalBody) modalBody.scrollTop = 0;
-    if (modalContent) modalContent.scrollTop = 0;
-    topInput.focus();
-    return;
+    `;
+    const bodyEl = document.getElementById('day-details-modal')?.querySelector('.modal-content');
+    if (bodyEl) bodyEl.scrollTop = 0;
+  } else if (bottomContainer) {
+    if (topContainer) topContainer.innerHTML = '';
+    bottomContainer.innerHTML = `
+      <input type="text" id="day-log-label-input" value="${escapeHtml(initialLabel)}" placeholder="Label (e.g., General, Health, Work)..." style="margin-top:6px;">
+      <div class="mention-textarea-wrap">
+        <textarea id="day-log-textarea" class="day-log-textarea" placeholder="Write log for this day... (type @ to tag someone)">${escapeHtml(initialText)}</textarea>
+        <div id="day-log-mention-dropdown" class="mention-dropdown hidden"></div>
+      </div>
+      <div class="day-log-actions">
+        <button type="button" class="btn btn-mint btn-sm" id="save-day-log-btn">Save Log</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="cancel-day-log-btn">Cancel</button>
+      </div>
+    `;
   }
 
-  const form = document.getElementById('day-log-edit-form');
-  const labelInput = document.getElementById('day-log-label-input');
-  const input = document.getElementById('day-log-input');
-  const cancelBtn = document.getElementById('cancel-day-log-btn');
-  if (!form || !input) return;
+  editingLogContext = { dateStr, entryId, originalText: initialText };
+  const ta = document.getElementById('day-log-textarea');
+  const dd = document.getElementById('day-log-mention-dropdown');
+  attachAtMentionAutocomplete(ta, dd);
+  if (ta) ta.focus();
 
-  if (labelInput) labelInput.value = prefillLabel || '';
-  input.value = prefillText;
-  cancelBtn?.classList.toggle('hidden', !editingLogContext);
-  form.classList.remove('hidden');
-  input.focus();
-}
-
-function cancelDayLogEdit() {
-  editingLogContext = null;
-  const topBox = document.getElementById('day-log-top-edit-container');
-  const topLabel = document.getElementById('day-log-top-label-input');
-  const topInput = document.getElementById('day-log-top-input');
-  if (topBox) topBox.classList.add('hidden');
-  if (topLabel) topLabel.value = '';
-  if (topInput) topInput.value = '';
-
-  const labelInput = document.getElementById('day-log-label-input');
-  const input = document.getElementById('day-log-input');
-  if (labelInput) labelInput.value = '';
-  if (input) input.value = '';
-  document.getElementById('cancel-day-log-btn')?.classList.add('hidden');
-}
-
-async function saveTopDayLogEdit(dateStr) {
-  if (!editingLogContext || editingLogContext.date !== dateStr) return;
-  const topLabel = document.getElementById('day-log-top-label-input');
-  const topInput = document.getElementById('day-log-top-input');
-  const label = (topLabel && topLabel.value.trim()) ? topLabel.value.trim() : 'General';
-  const text = topInput ? topInput.value.trim() : '';
-  if (!text) return;
-
-  const existing = await getDayLog(dateStr);
-  const entries = normalizeDayLogEntries(existing);
-  const idx = entries.findIndex(entry => entry.id === editingLogContext.id);
-  if (idx !== -1) {
-    entries[idx] = { ...entries[idx], text, label, updatedAt: Date.now() };
-  }
-
-  const secDateKey = getSecondaryCalendarKey(parseLocalDate(dateStr));
-  await putDayLogRecord({ date: dateStr, secDateKey, entries });
-  await syncTaggedPeopleNotesFromLog(dateStr, text);
-
-  cancelDayLogEdit();
-  if (document.getElementById('day-log-entries-list')) {
-    renderDayLogEntriesList(dateStr, entries);
-  }
-  renderPeople();
-  renderJournal();
-}
-
-function putDayLogRecord(record) {
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction('dayLogs', 'readwrite');
-    const req = tx.objectStore('dayLogs').put(record);
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error);
+  document.getElementById('cancel-day-log-btn')?.addEventListener('click', () => {
+    if (topContainer) topContainer.innerHTML = '';
+    if (bottomContainer) bottomContainer.innerHTML = '';
+    editingLogContext = null;
   });
-}
 
-async function saveDayLogEntry(dateStr) {
-  const labelInput = document.getElementById('day-log-label-input');
-  const input = document.getElementById('day-log-input');
-  const label = (labelInput && labelInput.value.trim()) ? labelInput.value.trim() : 'General';
-  const text = input ? input.value.trim() : '';
-  if (!text) return;
+  document.getElementById('save-day-log-btn')?.addEventListener('click', async () => {
+    const labelVal = (document.getElementById('day-log-label-input')?.value || '').trim() || 'General';
+    let textVal = (document.getElementById('day-log-textarea')?.value || '').trim();
+    if (!textVal) return;
 
-  const existing = await getDayLog(dateStr);
-  const entries = normalizeDayLogEntries(existing);
-
-  if (editingLogContext && editingLogContext.date === dateStr) {
-    const idx = entries.findIndex(entry => entry.id === editingLogContext.id);
-    if (idx !== -1) {
-      entries[idx] = { ...entries[idx], text, label, updatedAt: Date.now() };
+    if (entryId) {
+      const people = window.cachedPeople || await getAll('people');
+      const originallyTagged = extractMentionedPeopleFromText(initialText, people);
+      for (const person of originallyTagged) {
+        const tagToken = `@${person.name.trim()}`;
+        if (!textVal.toLowerCase().includes(tagToken.toLowerCase())) {
+          textVal = `${textVal} ${tagToken}`.trim();
+        }
+      }
     }
-  } else {
-    entries.push({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      text,
-      label,
-      createdAt: Date.now(),
-      updatedAt: Date.now()
-    });
-  }
 
-  const secDateKey = getSecondaryCalendarKey(parseLocalDate(dateStr));
-  await putDayLogRecord({ date: dateStr, secDateKey, entries });
-  await syncTaggedPeopleNotesFromLog(dateStr, text);
-
-  cancelDayLogEdit();
-  if (document.getElementById('day-log-entries-list')) {
-    renderDayLogEntriesList(dateStr, entries);
-  }
-  renderPeople();
-  renderJournal();
-}
-
-function getDayLog(dateStr) {
-  return new Promise((resolve) => {
-    if (!db || !db.objectStoreNames.contains('dayLogs')) return resolve(null);
-    const tx = db.transaction('dayLogs', 'readonly');
-    const req = tx.objectStore('dayLogs').get(dateStr);
-    req.onsuccess = () => resolve(req.result);
-  });
-}
-
-function toggleJournalLabelFilter(label) {
-  if (label === '__ALL__') {
-    journalSelectedLabels = [];
-  } else if (journalSelectedLabels.includes(label)) {
-    journalSelectedLabels = journalSelectedLabels.filter(l => l !== label);
-  } else {
-    journalSelectedLabels.push(label);
-  }
-  renderJournal();
-}
-
-async function renderJournal() {
-  const stripEl = document.getElementById('journal-week-strip');
-  const chipsEl = document.getElementById('journal-label-chips');
-  const timelineEl = document.getElementById('journal-timeline-container');
-  const headingEl = document.getElementById('journal-selected-day-heading');
-  const datePicker = document.getElementById('journal-date-picker');
-  if (!stripEl || !chipsEl || !timelineEl) return;
-
-  const allLogs = await getAll('dayLogs');
-  const logsByDate = new Map();
-  const allLabelsSet = new Set();
-
-  allLogs.forEach(rec => {
-    const entries = normalizeDayLogEntries(rec);
-    logsByDate.set(rec.date, entries);
-    entries.forEach(en => { if (en.label) allLabelsSet.add(en.label); });
-  });
-
-  const selectedDate = parseLocalDate(journalSelectedDateStr || toIsoDateStr(getTodayLocal()));
-  const selectedStr = toIsoDateStr(selectedDate);
-  if (datePicker && datePicker.value !== selectedStr) datePicker.value = selectedStr;
-
-  const weekStart = getStartOfWeek(selectedDate, 0);
-  const shortDays = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
-  stripEl.innerHTML = '';
-
-  for (let i = 0; i < 7; i++) {
-    const d = new Date(weekStart);
-    d.setDate(d.getDate() + i);
-    const dStr = toIsoDateStr(d);
-    const hasLogs = (logsByDate.get(dStr) || []).length > 0;
-    const isSelected = dStr === selectedStr;
-
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `journal-day-pill ${isSelected ? 'selected' : ''} ${hasLogs ? 'has-logs' : ''}`;
-    btn.innerHTML = `
-      <span class="j-dow">${shortDays[d.getDay()]}</span>
-      <span class="j-num">${d.getDate()}</span>
-      <span class="j-dot"></span>
-    `;
-    btn.addEventListener('click', () => {
-      journalSelectedDateStr = dStr;
-      renderJournal();
-    });
-    stripEl.appendChild(btn);
-  }
-
-  const labels = [...allLabelsSet].sort((a, b) => a.localeCompare(b));
-  const isAllActive = journalSelectedLabels.length === 0;
-  chipsEl.innerHTML = `
-    <button type="button" class="chip ${isAllActive ? 'active' : ''}" onclick="toggleJournalLabelFilter('__ALL__')">All</button>
-    ${labels.map(lbl => `
-      <button type="button" class="chip ${journalSelectedLabels.includes(lbl) ? 'active' : ''}" onclick="toggleJournalLabelFilter('${escapeJsArg(lbl)}')">${escapeHtml(lbl)}</button>
-    `).join('')}
-  `;
-
-  if (headingEl) {
-    headingEl.textContent = 'Journal Entries';
-  }
-
-  let allEntries = [];
-  allLogs.forEach(rec => {
-    if (!rec || !rec.date) return;
-    const entries = normalizeDayLogEntries(rec);
-    entries.forEach(en => {
-      allEntries.push({ ...en, date: rec.date });
-    });
-  });
-
-  if (journalSelectedLabels.length > 0) {
-    allEntries = allEntries.filter(en => journalSelectedLabels.includes(en.label || 'General'));
-  }
-  if (journalSearchQuery) {
-    allEntries = allEntries.filter(en =>
-      (en.text || '').toLowerCase().includes(journalSearchQuery) ||
-      (en.label || '').toLowerCase().includes(journalSearchQuery) ||
-      (en.date || '').toLowerCase().includes(journalSearchQuery)
-    );
-  }
-
-  // Sort latest entries first (by date descending, then createdAt descending)
-  allEntries.sort((a, b) => {
-    const dateCmp = String(b.date || '').localeCompare(String(a.date || ''));
-    if (dateCmp !== 0) return dateCmp;
-    return (b.createdAt || 0) - (a.createdAt || 0);
-  });
-
-  timelineEl.innerHTML = '';
-  if (!allEntries.length) {
-    timelineEl.innerHTML = '<div class="text-muted" style="font-size:13px; padding:6px 0;">No journal entries match the selected filter.</div>';
-    return;
-  }
-
-  window.cachedPeople = await getAll('people');
-
-  allEntries.forEach(en => {
-    const entryDateObj = parseLocalDate(en.date);
-    const formattedDate = entryDateObj
-      ? entryDateObj.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })
-      : en.date;
-    const itemEl = document.createElement('div');
-    itemEl.className = 'journal-timeline-item';
-    itemEl.innerHTML = `
-      <div class="journal-timeline-node">${escapeHtml(en.label || 'General')}</div>
-      <div class="journal-entry-card">
-        <div class="journal-timeline-time"><span class="journal-entry-date-chip">${escapeHtml(formattedDate)}</span> • ${escapeHtml(formatEntryTime(en.createdAt))}</div>
-        <div class="journal-entry-text">${formatTextWithMentionHighlights(en.text)}</div>
-      </div>
-    `;
-    const cardEl = itemEl.querySelector('.journal-entry-card');
-    cardEl.addEventListener('click', (ev) => {
-      if (cardEl.dataset.editing === '1') return;
-      if (ev.target.closest('input, textarea, button')) return;
-      openInlineJournalEntryEditor(cardEl, en);
-    });
-    addLongPressHandler(cardEl, () => {
-      openActionModal('dayLogs', {
-        id: en.id,
-        date: en.date,
-        text: en.text,
-        label: en.label || 'General'
-      });
-    });
-    timelineEl.appendChild(itemEl);
-  });
-}
-
-function stripMentionTokensFromText(text, lockedMentions) {
-  let result = String(text || '');
-  for (const tag of lockedMentions) {
-    const escapedTag = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    result = result.replace(new RegExp(`(?:^|\\s)${escapedTag}(?=\\s|$|[.,!?;:])`, 'gi'), ' ');
-  }
-  return result.replace(/\s{2,}/g, ' ').trim();
-}
-
-function openInlineJournalEntryEditor(cardEl, entry) {
-  if (!cardEl || !entry) return;
-  cardEl.dataset.editing = '1';
-
-  const lockedMentions = extractMentionsFromText(entry.text);
-  const editableBodyText = lockedMentions.length > 0
-    ? stripMentionTokensFromText(entry.text, lockedMentions)
-    : entry.text;
-
-  const lockedBarHtml = lockedMentions.length > 0
-    ? `<div class="journal-locked-mentions-bar">
-         <span>Tagged (locked):</span>
-         ${lockedMentions.map(tag => `<span class="mention-tag-pill">${escapeHtml(tag)}</span>`).join('')}
-       </div>`
-    : '';
-
-  cardEl.innerHTML = `
-    <div class="journal-inline-edit-box">
-      <input type="text" class="j-inline-label" value="${escapeHtml(entry.label || 'General')}" placeholder="Label...">
-      ${lockedBarHtml}
-      <textarea class="j-inline-text" rows="3" placeholder="Edit entry text...">${escapeHtml(editableBodyText)}</textarea>
-      <div style="display:flex; gap:8px;">
-        <button type="button" class="btn btn-mint btn-sm j-inline-save">Save</button>
-        <button type="button" class="btn btn-secondary btn-sm j-inline-cancel">Cancel</button>
-      </div>
-    </div>
-  `;
-
-  const labelInput = cardEl.querySelector('.j-inline-label');
-  const textInput = cardEl.querySelector('.j-inline-text');
-  const saveBtn = cardEl.querySelector('.j-inline-save');
-  const cancelBtn = cardEl.querySelector('.j-inline-cancel');
-
-  textInput?.focus();
-
-  cancelBtn?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    renderJournal();
-  });
-
-  saveBtn?.addEventListener('click', async (e) => {
-    e.stopPropagation();
-    const newLabel = (labelInput && labelInput.value.trim()) ? labelInput.value.trim() : 'General';
-    // Strip any newly typed @ tags so tagged person names cannot be changed
-    const rawBody = (textInput ? textInput.value : '').replace(/@[A-Za-z0-9_.'-]+/g, '').replace(/\s{2,}/g, ' ').trim();
-    const finalText = lockedMentions.length > 0
-      ? (rawBody ? `${lockedMentions.join(' ')} ${rawBody}` : lockedMentions.join(' '))
-      : rawBody;
-    if (!finalText) return;
-
-    const existing = await getDayLog(entry.date);
+    const existing = await getDayLog(dateStr);
     const entries = normalizeDayLogEntries(existing);
-    const idx = entries.findIndex(item => item.id === entry.id);
-    if (idx !== -1) {
-      entries[idx] = { ...entries[idx], label: newLabel, text: finalText, updatedAt: Date.now() };
+    if (entryId) {
+      const idx = entries.findIndex(e => e.id === entryId);
+      if (idx !== -1) {
+        entries[idx].text = textVal;
+        entries[idx].label = labelVal;
+        entries[idx].updatedAt = Date.now();
+      } else {
+        entries.push({ id: entryId, text: textVal, label: labelVal, createdAt: Date.now(), updatedAt: Date.now() });
+      }
+    } else {
+      entries.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        text: textVal,
+        label: labelVal,
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+      });
     }
-    const secDateKey = getSecondaryCalendarKey(parseLocalDate(entry.date));
-    await putDayLogRecord({ date: entry.date, secDateKey, entries });
-    await syncTaggedPeopleNotesFromLog(entry.date, finalText);
+
+    const secDateKey = getSecondaryCalendarKey(parseLocalDate(dateStr));
+    await putDayLogRecord({ date: dateStr, secDateKey, entries });
+    await syncTaggedPeopleNotesFromLog(dateStr, textVal);
+
+    if (topContainer) topContainer.innerHTML = '';
+    if (bottomContainer) bottomContainer.innerHTML = '';
+    editingLogContext = null;
+    renderDayLogEntriesList(dateStr, entries);
     renderPeople();
     renderJournal();
   });
 }
 
-function setupSwipeToCloseModal(modalId) {
-  const modal = document.getElementById(modalId);
-  if (!modal) return;
-  const content = modal.querySelector('.modal-content');
-  if (!content) return;
+// --- JOURNAL TAB ---
+function openInlineJournalEntryEditor(cardEl, item) {
+  if (!cardEl || !item) return;
+  const people = window.cachedPeople || [];
+  const lockedPeople = extractMentionedPeopleFromText(item.text, people);
+  const lockedMentionsHtml = lockedPeople.length
+    ? `<div class="journal-locked-mentions-bar">
+         <span>Tagged (locked):</span>
+         ${lockedPeople.map(p => `<span class="mention-tag-pill">@${escapeHtml(p.name)}</span>`).join('')}
+       </div>`
+    : '';
 
-  let startX = 0, startY = 0, currentX = 0, currentY = 0, isTracking = false;
+  cardEl.innerHTML = `
+    <div class="journal-inline-edit-box">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <span class="journal-entry-date-chip">${escapeHtml(item.date)}</span>
+        <span class="badge-mint">Editing</span>
+      </div>
+      <input type="text" class="inline-j-label" value="${escapeHtml(item.label || 'General')}" placeholder="Label...">
+      ${lockedMentionsHtml}
+      <div class="mention-textarea-wrap">
+        <textarea class="inline-j-text" rows="3" placeholder="Update entry... (type @ to tag someone)">${escapeHtml(item.text)}</textarea>
+        <div class="mention-dropdown inline-j-dd hidden"></div>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <button type="button" class="btn btn-mint btn-sm inline-j-save">Save</button>
+        <button type="button" class="btn btn-secondary btn-sm inline-j-cancel">Cancel</button>
+      </div>
+    </div>
+  `;
 
-  const resetTransform = () => {
-    content.classList.remove('dragging');
-    content.style.transform = '';
-    content.style.opacity = '';
-  };
+  const ta = cardEl.querySelector('.inline-j-text');
+  const dd = cardEl.querySelector('.inline-j-dd');
+  attachAtMentionAutocomplete(ta, dd);
+  if (ta) ta.focus();
 
-  modal.addEventListener('touchstart', (e) => {
-    if (modal.classList.contains('hidden') || !e.touches || e.touches.length !== 1) return;
-    startX = e.touches[0].clientX;
-    startY = e.touches[0].clientY;
-    currentX = 0;
-    currentY = 0;
-    isTracking = true;
-    content.classList.add('dragging');
-  }, { passive: true });
+  cardEl.querySelector('.inline-j-cancel')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    renderJournal();
+  });
 
-  modal.addEventListener('touchmove', (e) => {
-    if (!isTracking || !e.touches || e.touches.length !== 1) return;
-    const dx = e.touches[0].clientX - startX;
-    const dy = e.touches[0].clientY - startY;
-    const atTopOrSwipeDown = dy > 0 && content.scrollTop <= 2;
-    const isHorizontalSwipe = Math.abs(dx) > Math.abs(dy) * 1.4 && Math.abs(dx) > 16;
+  cardEl.querySelector('.inline-j-save')?.addEventListener('click', async (ev) => {
+    ev.stopPropagation();
+    const newLabel = (cardEl.querySelector('.inline-j-label')?.value || '').trim() || 'General';
+    let newText = (cardEl.querySelector('.inline-j-text')?.value || '').trim();
+    if (!newText) return;
 
-    if (atTopOrSwipeDown || isHorizontalSwipe) {
-      currentX = isHorizontalSwipe ? dx : 0;
-      currentY = dy > 0 ? dy : 0;
-      content.style.transform = `translate3d(${currentX}px, ${currentY}px, 0)`;
-      content.style.opacity = String(Math.max(0.45, 1 - Math.hypot(currentX, currentY) / 420));
+    for (const person of lockedPeople) {
+      const tagToken = `@${person.name.trim()}`;
+      if (!newText.toLowerCase().includes(tagToken.toLowerCase())) {
+        newText = `${newText} ${tagToken}`.trim();
+      }
     }
-  }, { passive: true });
 
-  const finishGesture = () => {
-    if (!isTracking) return;
-    isTracking = false;
-    content.classList.remove('dragging');
-    if (currentY > 110 || Math.abs(currentX) > 110) {
-      content.style.transform = currentY > 110
-        ? 'translate3d(0, 100%, 0)'
-        : `translate3d(${currentX > 0 ? '100%' : '-100%'}, 0, 0)`;
-      content.style.opacity = '0';
-      setTimeout(() => {
-        modal.classList.add('hidden');
-        resetTransform();
-      }, 180);
+    const existing = await getDayLog(item.date);
+    const entries = normalizeDayLogEntries(existing);
+    const idx = entries.findIndex(e => e.id === item.id);
+    if (idx !== -1) {
+      entries[idx].label = newLabel;
+      entries[idx].text = newText;
+      entries[idx].updatedAt = Date.now();
+    }
+    const secDateKey = getSecondaryCalendarKey(parseLocalDate(item.date));
+    await putDayLogRecord({ date: item.date, secDateKey, entries });
+    await syncTaggedPeopleNotesFromLog(item.date, newText);
+    renderPeople();
+    renderJournal();
+  });
+}
+
+function toggleJournalLabelFilter(label) {
+  if (label === 'All') {
+    journalSelectedLabels = [];
+  } else {
+    const idx = journalSelectedLabels.indexOf(label);
+    if (idx === -1) {
+      journalSelectedLabels.push(label);
     } else {
-      resetTransform();
+      journalSelectedLabels.splice(idx, 1);
     }
-  };
+  }
+  renderJournal();
+}
 
-  modal.addEventListener('touchend', finishGesture);
-  modal.addEventListener('touchcancel', resetTransform);
+async function renderJournal() {
+  const [dayLogRecords, people] = await Promise.all([getAll('dayLogs'), getAll('people')]);
+  window.cachedPeople = people;
+  const today = getTodayLocal();
+  if (!journalSelectedDateStr) {
+    journalSelectedDateStr = toIsoDateStr(today);
+  }
+
+  const datePicker = document.getElementById('journal-date-picker');
+  if (datePicker) datePicker.value = journalSelectedDateStr;
+
+  const logDatesSet = new Set();
+  const labelSet = new Set(['General']);
+  const allEntries = [];
+
+  dayLogRecords.forEach(rec => {
+    const entries = normalizeDayLogEntries(rec);
+    if (entries.length) {
+      logDatesSet.add(rec.date);
+      entries.forEach(e => {
+        const lbl = e.label || 'General';
+        labelSet.add(lbl);
+        allEntries.push({ ...e, label: lbl, date: rec.date });
+      });
+    }
+  });
+
+  const selectedDateObj = parseLocalDate(journalSelectedDateStr);
+  const weekStart = getStartOfWeek(selectedDateObj, 0);
+  const weekDates = getWeekDateStrings(weekStart);
+  const shortDays = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+  const weekStrip = document.getElementById('journal-week-strip');
+  if (weekStrip) {
+    weekStrip.innerHTML = '';
+    weekDates.forEach((dStr, idx) => {
+      const dObj = parseLocalDate(dStr);
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = `journal-day-pill ${dStr === journalSelectedDateStr ? 'selected' : ''} ${logDatesSet.has(dStr) ? 'has-logs' : ''}`;
+      pill.innerHTML = `
+        <span class="j-dow">${shortDays[idx]}</span>
+        <span class="j-num">${dObj.getDate()}</span>
+        <span class="j-dot"></span>
+      `;
+      pill.addEventListener('click', () => {
+        journalSelectedDateStr = dStr;
+        renderJournal();
+      });
+      weekStrip.appendChild(pill);
+    });
+  }
+
+  journalSelectedLabels = journalSelectedLabels.filter(l => labelSet.has(l));
+  const chipsContainer = document.getElementById('journal-label-chips');
+  if (chipsContainer) {
+    const isAllActive = journalSelectedLabels.length === 0;
+    const allLabels = ['All', ...Array.from(labelSet)];
+    chipsContainer.innerHTML = allLabels.map(lbl => {
+      const active = lbl === 'All' ? isAllActive : journalSelectedLabels.includes(lbl);
+      return `<div class="chip ${active ? 'active' : ''}" onclick="toggleJournalLabelFilter('${escapeJsArg(lbl)}')">${escapeHtml(lbl)}</div>`;
+    }).join('');
+  }
+
+  const headingEl = document.getElementById('journal-selected-day-heading');
+  const isLabelFiltering = journalSelectedLabels.length > 0;
+  if (headingEl) {
+    if (isLabelFiltering) {
+      headingEl.textContent = `Filtered (${journalSelectedLabels.join(', ')})`;
+    } else {
+      headingEl.textContent = `Logs — ${selectedDateObj.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}`;
+    }
+  }
+
+  let matchingEntries = isLabelFiltering
+    ? allEntries.filter(e => journalSelectedLabels.includes(e.label))
+    : allEntries.filter(e => e.date === journalSelectedDateStr);
+
+  matchingEntries.sort((a, b) => {
+    const dateCmp = String(b.date || '').localeCompare(String(a.date || ''));
+    if (dateCmp !== 0) return dateCmp;
+    return (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0);
+  });
+
+  const timelineContainer = document.getElementById('journal-timeline-container');
+  if (!timelineContainer) return;
+  timelineContainer.innerHTML = '';
+
+  if (!matchingEntries.length) {
+    const emptyMsg = isLabelFiltering
+      ? 'No journal logs match the selected label(s).'
+      : 'No journal logs for this day. Tap "+ Log" to add an entry.';
+    timelineContainer.innerHTML = `<div class="text-muted" style="font-size:13px; padding:4px 0;">${emptyMsg}</div>`;
+    return;
+  }
+
+  matchingEntries.forEach(item => {
+    const row = document.createElement('div');
+    row.className = 'journal-timeline-item';
+
+    const node = document.createElement('div');
+    node.className = 'journal-timeline-node';
+    node.textContent = item.label || 'General';
+
+    const card = document.createElement('div');
+    card.className = 'journal-entry-card';
+    const timeStr = new Date(item.updatedAt || item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const entryDateDisplay = parseLocalDate(item.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    const formattedEntryHtml = formatLogTextWithMentionsHtml(item.text, people);
+    card.innerHTML = `
+      <div class="journal-timeline-time">${timeStr} &bull; <span class="journal-entry-date-chip">${escapeHtml(entryDateDisplay)}</span></div>
+      <div class="journal-entry-text">${formattedEntryHtml}</div>
+    `;
+
+    card.addEventListener('click', (e) => {
+      if (card.querySelector('.journal-inline-edit-box')) return;
+      openInlineJournalEntryEditor(card, item);
+    });
+
+    addLongPressHandler(card, () => openActionModal('dayLogs', {
+      id: item.id,
+      date: item.date,
+      text: item.text,
+      label: item.label || 'General'
+    }));
+
+    row.appendChild(node);
+    row.appendChild(card);
+    timelineContainer.appendChild(row);
+  });
+}
+
+// --- BACKUP & RESTORE SYSTEM ---
+async function initBackupSystem() {
+  try {
+    const savedHandle = await getMeta('backupDirHandle');
+    if (savedHandle) {
+      backupDirHandle = savedHandle;
+    }
+  } catch (err) {
+    console.warn('Backup folder handle load:', err);
+  }
+  await refreshBackupStatusUI();
+  await checkAndRunDailyAutoBackup();
+}
+
+async function refreshBackupStatusUI() {
+  const folderStatus = document.getElementById('backup-folder-status');
+  const lastRunStatus = document.getElementById('backup-last-run-status');
+  const lastDate = await getMeta('lastAutoBackupDate');
+  const savedFolderName = await getMeta('backupFolderName');
+
+  if (folderStatus) {
+    if (backupDirHandle) {
+      folderStatus.textContent = `Default folder: ${backupDirHandle.name}`;
+    } else if (savedFolderName) {
+      folderStatus.textContent = `Default folder: ${savedFolderName}`;
+    } else {
+      folderStatus.textContent = 'Default folder: Browser Downloads (or pick folder on Push)';
+    }
+  }
+  if (lastRunStatus) {
+    lastRunStatus.textContent = `Last backup: ${lastDate || 'Never'}`;
+  }
+}
+
+async function buildFullBackupPayload() {
+  const [tasks, events, reminders, people, dayLogs, metaList] = await Promise.all([
+    getAll('tasks'),
+    getAll('events'),
+    getAll('reminders'),
+    getAll('people'),
+    getAll('dayLogs'),
+    getAll('meta')
+  ]);
+  const metaClean = {};
+  metaList.forEach(m => {
+    if (m.key !== 'backupDirHandle') {
+      metaClean[m.key] = m.value;
+    }
+  });
+  return {
+    app: appName,
+    appName,
+    appDescription,
+    version: 37,
+    exportedAt: new Date().toISOString(),
+    data: { tasks, events, reminders, people, dayLogs, meta: metaClean }
+  };
+}
+
+function downloadJsonFile(jsonStr, filename) {
+  const blob = new Blob([jsonStr], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+async function pushBackupToFolder(silent = false) {
+  const payload = await buildFullBackupPayload();
+  const jsonStr = JSON.stringify(payload, null, 2);
+  const todayStr = toIsoDateStr(getTodayLocal());
+
+  try {
+    if (!backupDirHandle && window.showDirectoryPicker) {
+      if (silent) return false;
+      backupDirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+      await setMeta('backupDirHandle', backupDirHandle);
+      await setMeta('backupFolderName', backupDirHandle.name);
+    }
+
+    if (backupDirHandle) {
+      let perm = await backupDirHandle.queryPermission({ mode: 'readwrite' });
+      if (perm !== 'granted') {
+        if (silent) return false;
+        perm = await backupDirHandle.requestPermission({ mode: 'readwrite' });
+      }
+      if (perm === 'granted') {
+        const fileHandle = await backupDirHandle.getFileHandle(BACKUP_FILENAME, { create: true });
+        const writable = await fileHandle.createWritable();
+        await writable.write(jsonStr);
+        await writable.close();
+        await setMeta('lastAutoBackupDate', todayStr);
+        await refreshBackupStatusUI();
+        if (!silent) alert(`Backup saved to ${backupDirHandle.name}/${BACKUP_FILENAME}`);
+        return true;
+      }
+    }
+  } catch (err) {
+    if (err && err.name === 'AbortError') return false;
+    console.warn('Directory backup fallback to download:', err);
+  }
+
+  if (!silent) {
+    downloadJsonFile(jsonStr, BACKUP_FILENAME);
+    await setMeta('lastAutoBackupDate', todayStr);
+    await refreshBackupStatusUI();
+  }
+  return false;
+}
+
+function openShareBackupModal() {
+  document.getElementById('share-backup-modal')?.classList.remove('hidden');
+}
+
+async function shareBackupFile() {
+  const payload = await buildFullBackupPayload();
+  const jsonStr = JSON.stringify(payload, null, 2);
+  const file = new File([jsonStr], BACKUP_FILENAME, { type: 'application/json' });
+
+  try {
+    if (navigator.share) {
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          title: `${appName} Backup`,
+          text: `${appName} workspace backup`,
+          files: [file]
+        });
+        return;
+      }
+      await navigator.share({
+        title: `${appName} Backup`,
+        text: jsonStr
+      });
+      return;
+    }
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    console.warn('Web Share fallback to file download:', err);
+  }
+
+  downloadJsonFile(jsonStr, BACKUP_FILENAME);
+}
+
+async function updateDataFromBackup() {
+  try {
+    let file = null;
+    if (backupDirHandle) {
+      try {
+        let perm = await backupDirHandle.queryPermission({ mode: 'read' });
+        if (perm !== 'granted') {
+          perm = await backupDirHandle.requestPermission({ mode: 'read' });
+        }
+        if (perm === 'granted') {
+          const fh = await backupDirHandle.getFileHandle(BACKUP_FILENAME);
+          file = await fh.getFile();
+        }
+      } catch (_) {}
+    }
+
+    if (!file) {
+      file = await new Promise((resolve) => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = '.json,application/json';
+        input.onchange = () => resolve(input.files && input.files[0] ? input.files[0] : null);
+        input.click();
+      });
+    }
+
+    if (!file) return;
+    const rawText = await file.text();
+    const parsed = JSON.parse(rawText);
+    const data = parsed.data || parsed;
+
+    const storeNames = ['tasks', 'events', 'reminders', 'people', 'dayLogs'];
+    for (const sName of storeNames) {
+      if (Array.isArray(data[sName]) && db.objectStoreNames.contains(sName)) {
+        const tx = db.transaction(sName, 'readwrite');
+        const store = tx.objectStore(sName);
+        store.clear();
+        data[sName].forEach(item => store.put(item));
+        await new Promise(res => { tx.oncomplete = res; });
+      }
+    }
+
+    if (data.meta && typeof data.meta === 'object') {
+      for (const [k, v] of Object.entries(data.meta)) {
+        if (k !== 'backupDirHandle') {
+          await setMeta(k, v);
+        }
+      }
+      if (data.meta.theme) {
+        await applyTheme(data.meta.theme);
+      }
+      if (data.meta.appName || data.meta.appDescription) {
+        applyAppBranding(data.meta.appName, data.meta.appDescription);
+      }
+      if (Array.isArray(data.meta.customTaskSubTypes)) {
+        customTaskSubTypes = [...new Set(data.meta.customTaskSubTypes)];
+      }
+      if (Array.isArray(data.meta.hiddenAspects)) {
+        hiddenAspects = [...new Set(data.meta.hiddenAspects)];
+      }
+      if (Array.isArray(data.meta.aspectOrder)) {
+        aspectOrder = [...new Set(data.meta.aspectOrder)];
+      }
+    }
+
+    renderAll();
+    alert('Data successfully updated from backup.');
+  } catch (err) {
+    console.error('Update from backup error:', err);
+    alert('Unable to read backup file. Please select a valid backup JSON.');
+  }
+}
+
+async function checkAndRunDailyAutoBackup() {
+  const todayStr = toIsoDateStr(getTodayLocal());
+  const lastDate = await getMeta('lastAutoBackupDate');
+  if (lastDate !== todayStr && backupDirHandle) {
+    await pushBackupToFolder(true);
+  }
 }
