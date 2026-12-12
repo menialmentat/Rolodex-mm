@@ -41,13 +41,28 @@
               <h2>Agenda Summary</h2>
               <span id="agenda-mode-subtitle" class="subtitle-caption">Tasks &amp; Events</span>
             </div>
-            <input
-              type="checkbox"
-              id="home-summary-toggle"
-              class="pill-toggle"
-              role="switch"
-              aria-label="Toggle reminders summary"
-            >
+            <div class="title-action-group">
+              <button type="button" id="agenda-add-log-btn" class="plus-mini-btn" title="Add Day Log" aria-label="Add Day Log">+</button>
+              <input
+                type="checkbox"
+                id="home-summary-toggle"
+                class="pill-toggle"
+                role="switch"
+                aria-label="Toggle reminders summary"
+              >
+            </div>
+          </div>
+          <div id="agenda-quick-log-form" class="hidden" style="margin-bottom:12px; padding-bottom:12px; border-bottom:1px solid var(--border-color);">
+            <input type="date" id="agenda-quick-log-date" style="margin-bottom:8px;">
+            <input type="text" id="agenda-quick-log-label" placeholder="Label (e.g., General, Health, Work)..." style="margin-bottom:8px;">
+            <div class="mention-textarea-wrap" style="margin-bottom:8px;">
+              <textarea id="agenda-quick-log-text" rows="2" placeholder="Write a log entry... (type @ to tag someone)"></textarea>
+              <div id="agenda-mention-dropdown" class="mention-dropdown hidden"></div>
+            </div>
+            <div style="display:flex; gap:8px;">
+              <button type="button" id="agenda-quick-log-save-btn" class="btn btn-mint btn-sm">Save Log</button>
+              <button type="button" id="agenda-quick-log-cancel-btn" class="btn btn-secondary btn-sm">Cancel</button>
+            </div>
           </div>
           <div id="agenda-summary" class="scrollable-agenda">
             <div class="agenda-section" id="agenda-sec-today">

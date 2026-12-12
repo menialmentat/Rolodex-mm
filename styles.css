@@ -1705,6 +1705,33 @@ hr {
   display: none;
 }
 
+.people-cadence-subgroup {
+  margin-bottom: 8px;
+}
+
+.people-cadence-subgroup:last-child {
+  margin-bottom: 0;
+}
+
+.people-cadence-subheader {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--mint-dark);
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 5px 10px;
+  margin-bottom: 6px;
+}
+
+.people-cadence-items {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .person-code-subline {
   font-size: 12px;
   color: var(--text-muted);

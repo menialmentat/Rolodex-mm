@@ -1,4 +1,4 @@
-// Rolodex PWA - Version 37 Codebase
+// Rolodex PWA - Version 38 Codebase
 const DB_NAME = 'RolodexDB';
 const DB_VERSION = 2;
 const BACKUP_FILENAME = 'rolodex_backup.json';
@@ -387,19 +387,27 @@ function getReminderCycleDays(reminder) {
   return wInt * 7;
 }
 
-/**
- * Requirement 2:
- * When an alert reminder is repeated:
- * - If the previous instance IS completed:
- *   Do NOT show the alert until 10% of cycle days before the next instance
- *   (i.e. daysUntilTarget <= ceil(cycleDays * 0.10)).
- * - If the previous instance is NOT completed:
- *   Keep showing the alert after its scheduled/missed date for up to 30% of cycle days
- *   into the cycle toward the next event (daysSincePrev <= floor(cycleDays * 0.30)),
- *   then STOP showing it in the agenda between 30% and 90% of the cycle,
- *   and start showing it again at 10% of cycle days before the next instance
- *   (daysUntilNext <= ceil(cycleDays * 0.10)).
- */
+function getPeopleCadenceBucket(rem, peopleList = []) {
+  const buckets = [7, 15, 30, 90];
+  let rawDays = null;
+
+  if (rem && rem.linkedPersonId !== undefined && rem.linkedPersonId !== null) {
+    const linked = peopleList.find(p => String(p.id) === String(rem.linkedPersonId));
+    if (linked && linked.reminderDays !== undefined) {
+      rawDays = parseInt(linked.reminderDays, 10);
+    }
+  }
+  if (!rawDays && rem) {
+    rawDays = parseInt(rem.intervalDays || rem.repeatInterval || getReminderCycleDays(rem), 10);
+  }
+  if (!rawDays || Number.isNaN(rawDays)) return 30;
+  if (buckets.includes(rawDays)) return rawDays;
+
+  return buckets.reduce((best, cur) =>
+    Math.abs(cur - rawDays) < Math.abs(best - rawDays) ? cur : best
+  , 30);
+}
+
 function getAlertStatusForToday(reminder, todayObj = getTodayLocal()) {
   const today = parseLocalDate(todayObj);
   const todayStr = toIsoDateStr(today);
@@ -418,7 +426,6 @@ function getAlertStatusForToday(reminder, todayObj = getTodayLocal()) {
   const referencePastDate = lastCompletedOcc ? parseLocalDate(lastCompletedOcc.date) : start;
   const daysSince = Math.max(0, diffDaysLocal(today, referencePastDate));
 
-  // If completed today, keep visible on Today as checked so user can see/undo it today
   if (completedToday) {
     return {
       visible: true,
@@ -433,22 +440,18 @@ function getAlertStatusForToday(reminder, todayObj = getTodayLocal()) {
   const leadDays = Math.max(1, Math.ceil(cycleDays * 0.10));
   const graceDays = Math.max(0, Math.floor(cycleDays * 0.30));
 
-  // Find the most recent past/today uncompleted scheduled occurrence (if any)
   const pastOrTodayUncompleted = occs.filter(o => !o.completed && o.date <= todayStr);
   const latestMissedOcc = pastOrTodayUncompleted.length
     ? pastOrTodayUncompleted[pastOrTodayUncompleted.length - 1]
     : null;
 
-  // Find the next upcoming uncompleted scheduled occurrence strictly after today
   const futureUncompleted = occs.filter(o => !o.completed && o.date > todayStr);
   const nextUpcomingOcc = futureUncompleted.length ? futureUncompleted[0] : null;
 
-  // Case A: There is an uncompleted previous instance (<= todayStr)
   if (latestMissedOcc) {
     const missedDate = parseLocalDate(latestMissedOcc.date);
     const daysOverdue = diffDaysLocal(today, missedDate);
 
-    // Within 30% grace window after the uncompleted instance -> keep showing
     if (daysOverdue <= graceDays) {
       return {
         visible: true,
@@ -459,7 +462,6 @@ function getAlertStatusForToday(reminder, todayObj = getTodayLocal()) {
       };
     }
 
-    // Past 30% grace window: hide until within 10% lead window of the next instance
     if (nextUpcomingOcc) {
       const nextDate = parseLocalDate(nextUpcomingOcc.date);
       const daysUntilNext = diffDaysLocal(nextDate, today);
@@ -476,7 +478,6 @@ function getAlertStatusForToday(reminder, todayObj = getTodayLocal()) {
     return null;
   }
 
-  // Case B: Previous instance was completed (or none missed yet) -> show only within 10% lead window before next instance
   if (nextUpcomingOcc) {
     const nextDate = parseLocalDate(nextUpcomingOcc.date);
     const daysUntilNext = diffDaysLocal(nextDate, today);
@@ -1192,6 +1193,64 @@ function setupEventListeners() {
     });
   }
 
+  attachAtMentionAutocomplete(
+    document.getElementById('agenda-quick-log-text'),
+    document.getElementById('agenda-mention-dropdown')
+  );
+
+  document.getElementById('agenda-add-log-btn')?.addEventListener('click', async () => {
+    window.cachedPeople = await getAll('people');
+    const formEl = document.getElementById('agenda-quick-log-form');
+    if (!formEl) return;
+    const isOpening = formEl.classList.contains('hidden');
+    formEl.classList.toggle('hidden', !isOpening);
+    if (isOpening) {
+      const dateInp = document.getElementById('agenda-quick-log-date');
+      if (dateInp && !dateInp.value) {
+        dateInp.value = toIsoDateStr(getTodayLocal());
+      }
+      document.getElementById('agenda-quick-log-text')?.focus();
+    }
+  });
+
+  document.getElementById('agenda-quick-log-cancel-btn')?.addEventListener('click', () => {
+    document.getElementById('agenda-quick-log-form')?.classList.add('hidden');
+  });
+
+  document.getElementById('agenda-quick-log-save-btn')?.addEventListener('click', async () => {
+    const dateInp = document.getElementById('agenda-quick-log-date');
+    const labelInp = document.getElementById('agenda-quick-log-label');
+    const textInp = document.getElementById('agenda-quick-log-text');
+    const text = textInp ? textInp.value.trim() : '';
+    if (!text) return;
+
+    const dateStr = (dateInp && dateInp.value) ? dateInp.value : toIsoDateStr(getTodayLocal());
+    const label = (labelInp && labelInp.value.trim()) ? labelInp.value.trim() : 'General';
+
+    const existing = await getDayLog(dateStr);
+    const entries = normalizeDayLogEntries(existing);
+    entries.push({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      text,
+      label,
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    });
+
+    const secDateKey = getSecondaryCalendarKey(parseLocalDate(dateStr));
+    await putDayLogRecord({ date: dateStr, secDateKey, entries });
+    await syncTaggedPeopleNotesFromLog(dateStr, text);
+
+    if (labelInp) labelInp.value = '';
+    if (textInp) textInp.value = '';
+    document.getElementById('agenda-quick-log-form')?.classList.add('hidden');
+
+    journalSelectedDateStr = dateStr;
+    renderPeople();
+    renderJournal();
+    renderHome();
+  });
+
   // Day modal controls
   const dayModal = document.getElementById('day-details-modal');
   dayModal.addEventListener('click', (e) => {
@@ -1676,7 +1735,7 @@ function setupAllStandardDropdowns() {
   setDropdownValue('person-type-search', 'person-type', 'General');
 }
 
-// --- EVENT COMPLETION HELPERS (Requirement 1) ---
+// --- EVENT COMPLETION HELPERS ---
 function getEventOccurrenceYearForDate(ev, dateObj) {
   const d = parseLocalDate(dateObj);
   return String(d.getFullYear());
@@ -1730,7 +1789,7 @@ async function toggleEventCompletion(eventId, dateStr) {
   }
 }
 
-// --- TASK HELPERS (Requirement 6: No deadline; Sub Type; completedDate) ---
+// --- TASK HELPERS ---
 function isTaskVisibleInList(task, todayObj = getTodayLocal()) {
   if (!task) return false;
   if (!task.completed) return true;
@@ -1770,7 +1829,6 @@ async function renderHome() {
   renderAgendaSummary(tasks, events, reminders);
 
   const today = getTodayLocal();
-  const todayStr = toIsoDateStr(today);
   const startOfWeek = getStartOfWeek(today, currentWeekOffset);
   const weekDaysContainer = document.getElementById('week-days-container');
   weekDaysContainer.innerHTML = '';
@@ -1793,11 +1851,8 @@ async function renderHome() {
     const dateStr = toIsoDateStr(dayDate);
     const isToday = dayDate.getTime() === today.getTime();
 
-    // Requirement 6: Completed tasks appear under the day they were completed
     const dayCompletedTasks = tasks.filter(t => isTaskCompletedOnDate(t, dateStr));
-    // Requirement 1: Events appear on their day (including completed events on their day)
     const dayEvents = events.filter(ev => isEventOnDate(ev, dayDate));
-    // Requirement 5: In day view, show reminders ONLY on any day an instance deadline falls on
     const dayReminders = reminders.filter(r => isReminderOnDate(r, dayDate));
 
     const itemCount = showReminderSummary
@@ -1828,7 +1883,6 @@ function renderAgendaSummary(tasks, events, reminders) {
   const monthRange = getMonthRange(today);
   const quarterRange = getQuarterRange(today);
 
-  const secToday = document.getElementById('agenda-sec-today');
   const secWeek = document.getElementById('agenda-sec-week');
   const secMonth = document.getElementById('agenda-sec-month');
   const secQuarter = document.getElementById('agenda-sec-quarter');
@@ -1848,7 +1902,6 @@ function renderAgendaSummary(tasks, events, reminders) {
     reminders.forEach(r => {
       const mode = getReminderMode(r);
 
-      // Alert mode: Requirement 2 visibility rules under Today
       if (mode === 'alert') {
         const alertStatus = getAlertStatusForToday(r, today);
         if (alertStatus && alertStatus.visible) {
@@ -1904,7 +1957,6 @@ function renderAgendaSummary(tasks, events, reminders) {
     renderAgendaList('agenda-month', monthEntries, 'reminder');
     renderAgendaList('agenda-quarter', quarterEntries, 'reminder');
   } else {
-    // Requirement 1: Completed events are NOT shown in the agenda window
     const uncompletedEvents = events.filter(ev => {
       const nextDate = getNextUpcomingEventDate(ev, today);
       if (!nextDate) return false;
@@ -1916,7 +1968,6 @@ function renderAgendaSummary(tasks, events, reminders) {
     const monthEvents = uncompletedEvents.filter(ev => isEventInMonth(ev, today, today) && !isEventInWeek(ev, weekStart, today));
     const quarterEvents = uncompletedEvents.filter(ev => isEventInQuarter(ev, today, today) && !isEventInMonth(ev, today, today));
 
-    // Requirement 6: Tasks have no deadline; all active (uncompleted) tasks show in agenda alone (under Today / Tasks)
     const activeTasks = [...tasks]
       .filter(t => !t.completed)
       .sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0));
@@ -2039,7 +2090,7 @@ function renderAgendaList(containerId, items, mode = 'tasksEvents') {
   }
 }
 
-// --- TASKS TAB (Requirements 4 & 6) ---
+// --- TASKS TAB ---
 function resetTaskForm() {
   document.getElementById('task-modal-heading').textContent = 'New Task';
   document.getElementById('task-form').reset();
@@ -2120,7 +2171,6 @@ async function renderTasks() {
     setDropdownValue('task-subtype-search', 'task-subtype', customTaskSubTypes[0] || 'General');
   }
 
-  // Requirement 6: Completed tasks show in task list ONLY for 3 days; older completed tasks are not visible
   const visibleTasks = tasks
     .filter(t => isTaskVisibleInList(t, today))
     .filter(t => currentProject === 'All' || (t.project || 'Default Tasks') === currentProject)
@@ -2134,7 +2184,6 @@ async function renderTasks() {
     return;
   }
 
-  // Requirement 6: Collapsible list by Sub Type (similar to Reminders) and reorderable
   const subTypesPresent = [...new Set([
     ...customTaskSubTypes.filter(st => visibleTasks.some(t => (t.subType || 'General') === st)),
     ...visibleTasks.map(t => t.subType || 'General')
@@ -2522,7 +2571,7 @@ function isEventInQuarter(ev, targetDate, minDateObj = null) {
   return true;
 }
 
-// --- REMINDERS TAB (Requirements 2, 3, 4) ---
+// --- REMINDERS TAB ---
 function getNthWeekdayOfMonth(year, month, weekNum, targetWeekday) {
   if (weekNum === -1) {
     const lastDay = new Date(year, month + 1, 0);
@@ -2696,12 +2745,10 @@ async function toggleReminderOccurrenceCompletion(reminderId, occDate) {
   const today = getTodayLocal();
   const todayStr = toIsoDateStr(today);
 
-  // Routine mode: completion is possible ONLY for the current day (Today)
   if (mode === 'routine' && occDate !== todayStr) {
     return;
   }
 
-  // Alert mode: when toggled on Today, mark completed on Today and re-anchor next cadence
   if (mode === 'alert' && occDate === todayStr) {
     const occs = getReminderOccurrenceDates(rem);
     const existingTodayIdx = occs.findIndex(o => o.date === todayStr);
@@ -2744,7 +2791,6 @@ async function toggleReminderOccurrenceCompletion(reminderId, occDate) {
     return;
   }
 
-  // Standard reminder, routine on Today, or specific instance date in Day View
   rem.occurrences = getReminderOccurrenceDates(rem).map(occ =>
     occ.date === occDate ? { ...occ, completed: !occ.completed } : occ
   );
@@ -2773,90 +2819,20 @@ function getReminderCompletionScoreThroughYesterday(reminder) {
   const occs = getReminderOccurrenceDates(reminder).filter(occ => occ.date <= yesterdayStr);
   if (!occs.length) return 0;
 
-  const completedCount = occs.filter(occ => Boolean(occ.completed)).length;
-  return Math.round((completedCount / occs.length) * 100);
+  const doneCount = occs.filter(occ => Boolean(occ.completed)).length;
+  return Math.round((doneCount / occs.length) * 100);
 }
 
-function getPersonReminderCompletionStats(person, allReminders) {
-  const rem = allReminders.find(r => String(r.linkedPersonId) === String(person.id));
-  if (!rem) return null;
-  const todayStr = toIsoDateStr(getTodayLocal());
-  const allOccs = getReminderOccurrenceDates(rem);
-  const dueOccs = allOccs.filter(occ => occ.date <= todayStr);
-  const completedCount = dueOccs.filter(occ => Boolean(occ.completed)).length;
-  const pct = dueOccs.length > 0 ? Math.round((completedCount / dueOccs.length) * 100) : 0;
-  return {
-    reminderId: rem.id,
-    pct,
-    completedCount,
-    dueCount: dueOccs.length
-  };
-}
-
-async function duplicateReminderItem(reminder) {
-  const mode = getReminderMode(reminder);
-  const copy = {
-    title: `${reminder.title} (Copy)`,
-    startDate: reminder.startDate,
-    endDate: reminder.endDate || DEFAULT_REMINDER_END_DATE,
-    mode,
-    routine: mode === 'routine',
-    repeats: reminder.repeats !== undefined ? Boolean(reminder.repeats) : true,
-    repeatMode: reminder.repeatMode || 'weekly',
-    repeatInterval: reminder.repeatInterval || reminder.weeksInterval || 1,
-    intervalDays: reminder.intervalDays || 30,
-    monthsInterval: reminder.monthsInterval || 1,
-    monthlyPattern: reminder.monthlyPattern || 'dayOfMonth',
-    monthlyDayOfMonth: reminder.monthlyDayOfMonth || (parseLocalDate(reminder.startDate)?.getDate() || 1),
-    monthlyWeekNum: reminder.monthlyWeekNum || 1,
-    monthlyWeekday: reminder.monthlyWeekday !== undefined ? reminder.monthlyWeekday : 0,
-    aspect: reminder.aspect || 'Daily',
-    weeksInterval: reminder.weeksInterval || 1,
-    days: Array.isArray(reminder.days) ? [...reminder.days] : [],
-    sortOrder: (Number(reminder.sortOrder) || 0) + 1,
-    occurrences: []
-  };
-  copy.occurrences = generateReminderOccurrences(copy);
-  await saveItem('reminders', copy);
+function toggleAspectAccordion(aspectName) {
+  expandedReminderAspect = expandedReminderAspect === aspectName ? null : aspectName;
   renderReminders();
-  renderHome();
-}
-
-function getNearestReminderInstanceDate(reminder) {
-  const today = getTodayLocal();
-  const todayStr = toIsoDateStr(today);
-  const occs = getReminderOccurrenceDates(reminder)
-    .filter(o => o && o.date)
-    .sort((a, b) => a.date.localeCompare(b.date));
-  if (!occs.length) return today;
-
-  const upcomingUncompleted = occs.find(o => o.date >= todayStr && !o.completed);
-  if (upcomingUncompleted) return parseLocalDate(upcomingUncompleted.date);
-
-  const upcomingAny = occs.find(o => o.date >= todayStr);
-  if (upcomingAny) return parseLocalDate(upcomingAny.date);
-
-  let nearestPast = occs[occs.length - 1];
-  let bestDiff = Math.abs(diffDaysLocal(parseLocalDate(nearestPast.date), today));
-  for (const o of occs) {
-    const d = Math.abs(diffDaysLocal(parseLocalDate(o.date), today));
-    if (d < bestDiff) {
-      bestDiff = d;
-      nearestPast = o;
-    }
-  }
-  return parseLocalDate(nearestPast.date);
 }
 
 async function openReminderHabitCalendar(reminderId) {
-  const reminders = await getAll('reminders');
-  const rem = reminders.find(r => r.id == reminderId);
-  if (!rem) return;
-  activeHabitReminderId = rem.id;
-  const nearestDate = getNearestReminderInstanceDate(rem);
-  activeHabitMonthDate = new Date(nearestDate.getFullYear(), nearestDate.getMonth(), 1);
-  document.getElementById('reminder-calendar-modal').classList.remove('hidden');
+  activeHabitReminderId = reminderId;
+  activeHabitMonthDate = getTodayLocal();
   await renderReminderHabitCalendarModal();
+  document.getElementById('reminder-calendar-modal').classList.remove('hidden');
 }
 
 async function renderReminderHabitCalendarModal() {
@@ -2883,7 +2859,7 @@ async function renderReminderHabitCalendarModal() {
   const grid = document.getElementById('habit-calendar-grid');
   grid.innerHTML = '';
 
-  ['M', 'T', 'W', 'T', 'F', 'S', 'S'].forEach(d => {
+  ['S', 'M', 'T', 'W', 'T', 'F', 'S'].forEach(d => {
     const el = document.createElement('div');
     el.className = 'habit-cal-dow';
     el.textContent = d;
@@ -2891,8 +2867,8 @@ async function renderReminderHabitCalendarModal() {
   });
 
   const firstOfMonth = new Date(year, month, 1);
-  const mondayOffset = (firstOfMonth.getDay() + 6) % 7;
-  const gridStart = new Date(year, month, 1 - mondayOffset);
+  const sundayOffset = firstOfMonth.getDay();
+  const gridStart = new Date(year, month, 1 - sundayOffset);
 
   let monthDoneCount = 0;
   for (let i = 0; i < 42; i++) {
@@ -2929,49 +2905,20 @@ async function renderReminderHabitCalendarModal() {
   document.getElementById('habit-total-done').textContent = String(totalDoneCount);
 }
 
-// --- ASPECT HIDE & REORDER HELPERS (Requirements 3 & 4) ---
-async function hideAspect(aspectName) {
-  if (!aspectName) return;
-  if (!hiddenAspects.includes(aspectName)) {
-    hiddenAspects.push(aspectName);
-    await setMeta('hiddenAspects', hiddenAspects);
-  }
-  if (currentAspect === aspectName) {
-    currentAspect = 'All';
-  }
-  if (expandedReminderAspect === aspectName) {
-    expandedReminderAspect = null;
-  }
-  renderReminders();
-}
-
-async function unhideAspect(aspectName) {
-  hiddenAspects = hiddenAspects.filter(a => a !== aspectName);
-  await setMeta('hiddenAspects', hiddenAspects);
-  renderReminders();
-}
-
 async function moveAspectOrder(aspectName, direction) {
-  const visibleAspects = aspectOrder.filter(a => !hiddenAspects.includes(a));
-  const idx = visibleAspects.indexOf(aspectName);
+  const idx = aspectOrder.indexOf(aspectName);
   if (idx === -1) return;
   const swapIdx = idx + direction;
-  if (swapIdx < 0 || swapIdx >= visibleAspects.length) return;
-  const targetName = visibleAspects[swapIdx];
-
-  const fullIdxA = aspectOrder.indexOf(aspectName);
-  const fullIdxB = aspectOrder.indexOf(targetName);
-  if (fullIdxA !== -1 && fullIdxB !== -1) {
-    const tmp = aspectOrder[fullIdxA];
-    aspectOrder[fullIdxA] = aspectOrder[fullIdxB];
-    aspectOrder[fullIdxB] = tmp;
-    await setMeta('aspectOrder', aspectOrder);
-  }
+  if (swapIdx < 0 || swapIdx >= aspectOrder.length) return;
+  const temp = aspectOrder[idx];
+  aspectOrder[idx] = aspectOrder[swapIdx];
+  aspectOrder[swapIdx] = temp;
+  await setMeta('aspectOrder', aspectOrder);
   renderReminders();
 }
 
-async function reorderAspectByDrop(draggedAspect, targetAspect) {
-  if (!draggedAspect || !targetAspect || draggedAspect === targetAspect) return;
+async function reorderAspectsByDrop(draggedAspect, targetAspect) {
+  if (draggedAspect === targetAspect) return;
   const fromIdx = aspectOrder.indexOf(draggedAspect);
   const toIdx = aspectOrder.indexOf(targetAspect);
   if (fromIdx === -1 || toIdx === -1) return;
@@ -2983,57 +2930,62 @@ async function reorderAspectByDrop(draggedAspect, targetAspect) {
 
 async function moveReminderOrderWithinAspect(aspectName, reminderId, direction) {
   const reminders = await getAll('reminders');
-  const group = reminders
+  const inAspect = reminders
     .filter(r => (r.aspect || 'Daily') === aspectName)
     .sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0));
-  const idx = group.findIndex(r => r.id == reminderId);
+  const idx = inAspect.findIndex(r => String(r.id) === String(reminderId));
   if (idx === -1) return;
   const swapIdx = idx + direction;
-  if (swapIdx < 0 || swapIdx >= group.length) return;
-  const tmp = group[idx];
-  group[idx] = group[swapIdx];
-  group[swapIdx] = tmp;
-  for (let i = 0; i < group.length; i++) {
-    group[i].sortOrder = i + 1;
-    await saveItem('reminders', group[i]);
+  if (swapIdx < 0 || swapIdx >= inAspect.length) return;
+  const temp = inAspect[idx];
+  inAspect[idx] = inAspect[swapIdx];
+  inAspect[swapIdx] = temp;
+  for (let i = 0; i < inAspect.length; i++) {
+    inAspect[i].sortOrder = i + 1;
+    await saveItem('reminders', inAspect[i]);
   }
   renderReminders();
 }
 
-async function reorderRemindersInAspectByDrop(aspectName, draggedRemId, targetRemId) {
-  if (String(draggedRemId) === String(targetRemId)) return;
+async function reorderRemindersInAspectByDrop(aspectName, draggedId, targetId) {
+  if (String(draggedId) === String(targetId)) return;
   const reminders = await getAll('reminders');
-  const group = reminders
+  const inAspect = reminders
     .filter(r => (r.aspect || 'Daily') === aspectName)
     .sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0));
-  const fromIdx = group.findIndex(r => String(r.id) === String(draggedRemId));
-  const toIdx = group.findIndex(r => String(r.id) === String(targetRemId));
+  const fromIdx = inAspect.findIndex(r => String(r.id) === String(draggedId));
+  const toIdx = inAspect.findIndex(r => String(r.id) === String(targetId));
   if (fromIdx === -1 || toIdx === -1) return;
-  const [moved] = group.splice(fromIdx, 1);
-  group.splice(toIdx, 0, moved);
-  for (let i = 0; i < group.length; i++) {
-    group[i].sortOrder = i + 1;
-    await saveItem('reminders', group[i]);
+  const [moved] = inAspect.splice(fromIdx, 1);
+  inAspect.splice(toIdx, 0, moved);
+  for (let i = 0; i < inAspect.length; i++) {
+    inAspect[i].sortOrder = i + 1;
+    await saveItem('reminders', inAspect[i]);
   }
   renderReminders();
 }
 
-function toggleReminderAspectAccordion(aspectName) {
-  expandedReminderAspect = expandedReminderAspect === aspectName ? null : aspectName;
+async function unhideAspect(aspectName) {
+  hiddenAspects = hiddenAspects.filter(a => a !== aspectName);
+  await setMeta('hiddenAspects', hiddenAspects);
   renderReminders();
 }
 
 async function renderReminders() {
   const reminders = await getAll('reminders');
+  const people = await getAll('people');
   customAspects = [...new Set(['Daily', 'People', ...reminders.map(r => r.aspect).filter(Boolean), ...customAspects])];
 
-  // Keep aspectOrder synchronized with customAspects
-  customAspects.forEach(a => {
-    if (!aspectOrder.includes(a)) aspectOrder.push(a);
-  });
-  aspectOrder = aspectOrder.filter(a => customAspects.includes(a));
+  // Sync aspectOrder with all known aspects
+  aspectOrder = [
+    ...aspectOrder.filter(a => customAspects.includes(a)),
+    ...customAspects.filter(a => !aspectOrder.includes(a))
+  ];
 
-  const visibleOrderedAspects = aspectOrder.filter(a => !hiddenAspects.includes(a));
+  const visibleAspects = aspectOrder.filter(a => !hiddenAspects.includes(a));
+  if (currentAspect !== 'All' && hiddenAspects.includes(currentAspect)) {
+    currentAspect = 'All';
+  }
 
   const reorderBtn = document.getElementById('toggle-reminder-reorder-btn');
   if (reorderBtn) {
@@ -3041,7 +2993,6 @@ async function renderReminders() {
     reorderBtn.textContent = isReminderReorderMode ? 'Done' : 'Reorder';
   }
 
-  // Hidden aspects badge & drawer
   const hiddenBtn = document.getElementById('toggle-hidden-aspects-btn');
   const hiddenDrawer = document.getElementById('hidden-aspects-drawer');
   if (hiddenBtn && hiddenDrawer) {
@@ -3049,14 +3000,9 @@ async function renderReminders() {
       hiddenBtn.classList.remove('hidden');
       hiddenBtn.textContent = `Hidden (${hiddenAspects.length})`;
       hiddenDrawer.innerHTML = `
-        <div class="hidden-aspects-drawer-title">Hidden Aspects (tap to unhide)</div>
+        <div class="hidden-aspects-drawer-title">Hidden Aspects (tap to restore)</div>
         <div class="hidden-aspects-list">
-          ${hiddenAspects.map(ha => `
-            <button type="button" class="hidden-aspect-pill" onclick="unhideAspect('${escapeJsArg(ha)}')">
-              <span>${escapeHtml(ha)}</span>
-              <span style="color:var(--mint-dark); font-weight:700;">+ Show</span>
-            </button>
-          `).join('')}
+          ${hiddenAspects.map(a => `<button type="button" class="hidden-aspect-pill" onclick="unhideAspect('${escapeJsArg(a)}')">&#128065; ${escapeHtml(a)}</button>`).join('')}
         </div>
       `;
     } else {
@@ -3066,34 +3012,35 @@ async function renderReminders() {
     }
   }
 
-  if (currentAspect !== 'All' && hiddenAspects.includes(currentAspect)) {
-    currentAspect = 'All';
-  }
-
   const chipsContainer = document.getElementById('aspect-chips');
-  chipsContainer.innerHTML = ['All', ...visibleOrderedAspects].map(a => `
+  chipsContainer.innerHTML = ['All', ...visibleAspects].map(a => `
     <div class="chip ${currentAspect === a ? 'active' : ''}" onclick="selectAspect('${escapeJsArg(a)}')">${escapeHtml(a)}</div>
   `).join('');
 
-  const curAspectVal = document.getElementById('reminder-aspect')?.value;
-  if (!curAspectVal || !customAspects.includes(curAspectVal)) {
-    setDropdownValue('reminder-aspect-search', 'reminder-aspect', visibleOrderedAspects[0] || customAspects[0] || 'Daily');
+  if (!document.getElementById('reminder-aspect').value) {
+    setDropdownValue('reminder-aspect-search', 'reminder-aspect', visibleAspects[0] || customAspects[0] || 'Daily');
   }
 
   const remindersList = document.getElementById('reminders-list');
   remindersList.innerHTML = '';
 
-  const aspectsToRender = currentAspect === 'All'
-    ? visibleOrderedAspects
-    : [currentAspect];
+  const aspectsToDisplay = currentAspect === 'All'
+    ? visibleAspects
+    : visibleAspects.filter(a => a === currentAspect);
+
+  if (!aspectsToDisplay.length) {
+    remindersList.innerHTML = '<div class="text-muted" style="font-size:13px;">No visible aspects. Restore a hidden aspect or add a new one.</div>';
+    return;
+  }
 
   let draggedAspectName = null;
 
-  aspectsToRender.forEach(aspectName => {
+  aspectsToDisplay.forEach(aspectName => {
     const groupReminders = reminders
       .filter(r => (r.aspect || 'Daily') === aspectName)
       .sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0));
-    const isExpanded = expandedReminderAspect === aspectName;
+
+    const isExpanded = isReminderReorderMode ? true : (expandedReminderAspect === aspectName);
 
     const groupBox = document.createElement('div');
     groupBox.className = 'aspect-group';
@@ -3106,23 +3053,22 @@ async function renderReminders() {
     titleSpan.textContent = `${aspectName} (${groupReminders.length})`;
     groupHeader.appendChild(titleSpan);
 
-    if (isReminderReorderMode && !isExpanded) {
-      // Requirement 4: Reorder collapsed aspect headers
+    if (isReminderReorderMode) {
       groupBox.draggable = true;
-      const headerControls = document.createElement('div');
-      headerControls.className = 'reorder-controls';
-      headerControls.innerHTML = `
+      const aspControls = document.createElement('div');
+      aspControls.className = 'reorder-controls';
+      aspControls.innerHTML = `
         <button type="button" class="reorder-arrow-btn" title="Move Aspect Up" aria-label="Move Aspect Up">&uarr;</button>
         <button type="button" class="reorder-arrow-btn" title="Move Aspect Down" aria-label="Move Aspect Down">&darr;</button>
-        <span class="drag-handle-pill" title="Drag to reorder">&#9776;</span>
+        <span class="drag-handle-pill" title="Drag Aspect">&#9776;</span>
       `;
-      const [upBtn, downBtn] = headerControls.querySelectorAll('.reorder-arrow-btn');
+      const [upBtn, downBtn] = aspControls.querySelectorAll('.reorder-arrow-btn');
       upBtn.addEventListener('click', (e) => { e.stopPropagation(); moveAspectOrder(aspectName, -1); });
       downBtn.addEventListener('click', (e) => { e.stopPropagation(); moveAspectOrder(aspectName, 1); });
-      groupHeader.appendChild(headerControls);
+      groupHeader.appendChild(aspControls);
 
       groupBox.addEventListener('dragstart', (e) => {
-        if (e.target !== groupBox) return;
+        if (e.target.closest('.reminder-list-row')) return;
         draggedAspectName = aspectName;
         groupBox.classList.add('dragging-item');
         if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
@@ -3143,18 +3089,17 @@ async function renderReminders() {
         if (!draggedAspectName) return;
         e.preventDefault();
         groupBox.classList.remove('drag-over-target');
-        await reorderAspectByDrop(draggedAspectName, aspectName);
+        await reorderAspectsByDrop(draggedAspectName, aspectName);
         draggedAspectName = null;
       });
     } else {
-      const chevronSpan = document.createElement('span');
-      chevronSpan.textContent = isExpanded ? '▾' : '▸';
-      groupHeader.appendChild(chevronSpan);
+      const arrowSpan = document.createElement('span');
+      arrowSpan.textContent = isExpanded ? '▾' : '▸';
+      groupHeader.appendChild(arrowSpan);
+      groupHeader.addEventListener('click', () => toggleAspectAccordion(aspectName));
+      addLongPressHandler(groupHeader, () => openActionModal('aspect', { name: aspectName }));
     }
 
-    groupHeader.addEventListener('click', () => toggleReminderAspectAccordion(aspectName));
-    // Requirement 3 & 4: Long press on aspect header opens options to Hide Aspect or Reorder
-    addLongPressHandler(groupHeader, () => openActionModal('aspectHeader', { aspectName }));
     groupBox.appendChild(groupHeader);
 
     const groupBody = document.createElement('div');
@@ -3162,6 +3107,52 @@ async function renderReminders() {
 
     if (!groupReminders.length) {
       groupBody.innerHTML = `<div class="text-muted" style="font-size:13px;">No reminders in ${escapeHtml(aspectName)}.</div>`;
+    } else if (aspectName === 'People' && !isReminderReorderMode) {
+      const cadenceBuckets = [7, 15, 30, 90];
+      cadenceBuckets.forEach(daysBucket => {
+        const subItems = groupReminders.filter(r => getPeopleCadenceBucket(r, people) === daysBucket);
+        if (!subItems.length) return;
+
+        const subWrap = document.createElement('div');
+        subWrap.className = 'people-cadence-subgroup';
+
+        const subHeader = document.createElement('div');
+        subHeader.className = 'people-cadence-subheader';
+        subHeader.textContent = `${daysBucket} Days (${subItems.length})`;
+        subWrap.appendChild(subHeader);
+
+        const subList = document.createElement('div');
+        subList.className = 'people-cadence-items';
+
+        subItems.forEach(r => {
+          const scorePct = getReminderCompletionScoreThroughYesterday(r);
+          const mode = getReminderMode(r);
+          const modeBadge = mode === 'routine'
+            ? '<span class="routine-badge">Routine</span>'
+            : (mode === 'alert' ? '<span class="alert-badge">Alert</span>' : '');
+
+          const row = document.createElement('div');
+          row.className = 'list-item reminder-list-row';
+          row.dataset.reminderId = String(r.id);
+
+          const titleDiv = document.createElement('div');
+          titleDiv.className = 'item-title';
+          titleDiv.innerHTML = `${escapeHtml(r.title)}${modeBadge}`;
+          row.appendChild(titleDiv);
+
+          const scoreSpan = document.createElement('span');
+          scoreSpan.className = 'reminder-completion-score';
+          scoreSpan.textContent = `${scorePct}%`;
+          row.appendChild(scoreSpan);
+
+          row.addEventListener('click', () => openReminderHabitCalendar(r.id));
+          addLongPressHandler(row, () => openActionModal('reminders', r));
+          subList.appendChild(row);
+        });
+
+        subWrap.appendChild(subList);
+        groupBody.appendChild(subWrap);
+      });
     } else {
       let draggedRemId = null;
       groupReminders.forEach(r => {
@@ -3180,7 +3171,6 @@ async function renderReminders() {
         row.appendChild(titleDiv);
 
         if (isReminderReorderMode) {
-          // Requirement 4: Reorder individual reminders inside the aspect tab
           row.draggable = true;
           const remControls = document.createElement('div');
           remControls.className = 'reorder-controls';
@@ -3240,84 +3230,62 @@ async function renderReminders() {
   });
 }
 
-function selectAspect(a) {
-  currentAspect = a;
-  if (a !== 'All') {
-    expandedReminderAspect = a;
-  }
-  renderReminders();
-}
-
-function addAspectPrompt(prefill = '') {
-  const name = prompt('Enter new Aspect / List name:', prefill || '');
-  if (name && name.trim()) {
-    const clean = name.trim();
-    if (!customAspects.includes(clean)) customAspects.push(clean);
-    if (!aspectOrder.includes(clean)) aspectOrder.push(clean);
-    hiddenAspects = hiddenAspects.filter(a => a !== clean);
-    setMeta('hiddenAspects', hiddenAspects);
-    setMeta('aspectOrder', aspectOrder);
-    currentAspect = clean;
-    expandedReminderAspect = clean;
-    setDropdownValue('reminder-aspect-search', 'reminder-aspect', clean);
-    renderReminders();
-  }
-}
-
 async function handleReminderSubmit(e) {
   e.preventDefault();
   const id = document.getElementById('reminder-id').value;
-  const selectedDays = Array.from(document.querySelectorAll('.day-chip.selected')).map(chip => parseInt(chip.dataset.day, 10));
+  const startDate = document.getElementById('reminder-start-date').value;
+  const endDate = document.getElementById('reminder-end-date').value || DEFAULT_REMINDER_END_DATE;
   const modeVal = document.getElementById('reminder-mode')?.value || 'reminder';
+  const routine = modeVal === 'routine';
   const repeatsEnabled = Boolean(document.getElementById('reminder-repeats-toggle')?.checked);
-  const unitVal = document.getElementById('reminder-repeat-unit')?.value || 'days';
-  const repeatMode = unitVal === 'days'
-    ? 'intervalDays'
-    : (unitVal === 'month' ? 'monthly' : 'weekly');
   const repeatInterval = Math.max(1, parseInt(document.getElementById('reminder-repeat-interval')?.value, 10) || 1);
+  const unitVal = document.getElementById('reminder-repeat-unit')?.value || 'week';
 
-  const monthlyPatternRadio = document.querySelector('input[name="monthly-pattern-type"]:checked');
-  const monthlyPattern = monthlyPatternRadio ? monthlyPatternRadio.value : 'dayOfMonth';
-  const monthlyDayOfMonth = parseInt(document.getElementById('monthly-day-select')?.value, 10) || 1;
+  let repeatMode = 'weekly';
+  if (unitVal === 'days') repeatMode = 'intervalDays';
+  else if (unitVal === 'month') repeatMode = 'monthly';
+
+  const selectedDays = Array.from(document.querySelectorAll('.day-chip.selected'))
+    .map(c => parseInt(c.dataset.day, 10));
+
+  const monthlyPattern = document.getElementById('monthly-pattern-nth')?.checked ? 'nthWeekday' : 'dayOfMonth';
+  const monthlyDayOfMonth = parseInt(document.getElementById('monthly-day-select')?.value, 10) || (parseLocalDate(startDate)?.getDate() || 1);
   const monthlyWeekNum = parseInt(document.getElementById('monthly-week-num-select')?.value, 10) || 1;
   const monthlyWeekday = parseInt(document.getElementById('monthly-weekday-select')?.value, 10) || 0;
 
-  const aspectVal = document.getElementById('reminder-aspect').value || document.getElementById('reminder-aspect-search').value || 'Daily';
-
-  if (aspectVal && !customAspects.includes(aspectVal)) {
-    customAspects.push(aspectVal);
-  }
-  if (aspectVal && !aspectOrder.includes(aspectVal)) {
-    aspectOrder.push(aspectVal);
-    await setMeta('aspectOrder', aspectOrder);
-  }
-
-  const existingAll = await getAll('reminders');
   let existingOccurrences = [];
-  let linkedPersonId = undefined;
-  let sortOrder = existingAll.reduce((m, r) => Math.max(m, Number(r.sortOrder) || 0), 0) + 1;
-
+  let sortOrder = 0;
+  const existingAll = await getAll('reminders');
   if (id) {
     const found = existingAll.find(item => item.id == parseInt(id, 10));
     if (found) {
       if (Array.isArray(found.occurrences)) existingOccurrences = found.occurrences;
-      if (found.linkedPersonId !== undefined) linkedPersonId = found.linkedPersonId;
       if (found.sortOrder !== undefined) sortOrder = found.sortOrder;
     }
+  } else {
+    sortOrder = existingAll.reduce((m, item) => Math.max(m, Number(item.sortOrder) || 0), 0) + 1;
   }
 
-  const reminder = {
+  const aspectSearchVal = document.getElementById('reminder-aspect-search')?.value.trim();
+  const aspectVal = document.getElementById('reminder-aspect')?.value || aspectSearchVal || 'Daily';
+  if (aspectVal && !customAspects.includes(aspectVal)) {
+    customAspects.push(aspectVal);
+    if (!aspectOrder.includes(aspectVal)) aspectOrder.push(aspectVal);
+    await setMeta('aspectOrder', aspectOrder);
+  }
+
+  const rem = {
     title: document.getElementById('reminder-title').value,
-    startDate: document.getElementById('reminder-start-date').value,
-    endDate: document.getElementById('reminder-end-date')?.value || DEFAULT_REMINDER_END_DATE,
+    startDate,
+    endDate,
     mode: modeVal,
-    routine: modeVal === 'routine',
+    routine,
     repeats: repeatsEnabled,
     repeatMode,
     repeatInterval,
     intervalDays: repeatMode === 'intervalDays' ? repeatInterval : 1,
-    monthsInterval: repeatMode === 'monthly' ? repeatInterval : 1,
     weeksInterval: repeatMode === 'weekly' ? repeatInterval : 1,
+    monthsInterval: repeatMode === 'monthly' ? repeatInterval : 1,
     monthlyPattern,
     monthlyDayOfMonth,
     monthlyWeekNum,
@@ -3327,1343 +3295,421 @@ async function handleReminderSubmit(e) {
     sortOrder,
     occurrences: existingOccurrences
   };
-  if (linkedPersonId !== undefined) {
-    reminder.linkedPersonId = linkedPersonId;
-  }
-  reminder.occurrences = generateReminderOccurrences(reminder);
+  if (id) rem.id = parseInt(id, 10);
+  rem.occurrences = generateReminderOccurrences(rem);
 
-  if (id) reminder.id = parseInt(id, 10);
-  await saveItem('reminders', reminder);
-  expandedReminderAspect = reminder.aspect;
+  await saveItem('reminders', rem);
+  expandedReminderAspect = rem.aspect;
   resetReminderForm();
   document.getElementById('reminder-modal')?.classList.add('hidden');
   renderReminders();
   renderHome();
 }
 
-// --- PEOPLE TAB ---
-function normalizePersonNotes(person) {
-  if (!person) return [];
-  if (Array.isArray(person.notesList) && person.notesList.length) {
-    return person.notesList.map((n, i) => typeof n === 'string'
-      ? { id: `note-${i}`, text: n, createdAt: Date.now() }
-      : { id: n.id || `note-${i}`, text: n.text || '', createdAt: n.createdAt || Date.now() }
-    ).filter(n => n.text && n.text.trim());
+function selectAspect(a) {
+  currentAspect = a;
+  if (a !== 'All') {
+    expandedReminderAspect = a;
   }
-  if (person.notes && String(person.notes).trim()) {
-    return String(person.notes)
-      .split('\n')
-      .map(s => s.trim())
-      .filter(Boolean)
-      .map((line, i) => ({ id: `legacy-${i}`, text: line, createdAt: Date.now() }));
+  renderReminders();
+}
+
+function addAspectPrompt(prefill = '') {
+  const name = prompt('Enter new aspect name:', prefill || '');
+  if (name && name.trim()) {
+    const clean = name.trim();
+    if (!customAspects.includes(clean)) customAspects.push(clean);
+    if (!aspectOrder.includes(clean)) aspectOrder.push(clean);
+    hiddenAspects = hiddenAspects.filter(a => a !== clean);
+    setMeta('aspectOrder', aspectOrder);
+    setMeta('hiddenAspects', hiddenAspects);
+    currentAspect = clean;
+    expandedReminderAspect = clean;
+    setDropdownValue('reminder-aspect-search', 'reminder-aspect', clean);
+    renderReminders();
+  }
+}
+
+// --- DAY DETAILS MODAL & DAY LOGS ---
+function getDayLog(dateStr) {
+  return new Promise((resolve) => {
+    if (!db || !db.objectStoreNames.contains('dayLogs')) return resolve(null);
+    const tx = db.transaction('dayLogs', 'readonly');
+    const req = tx.objectStore('dayLogs').get(dateStr);
+    req.onsuccess = () => resolve(req.result || null);
+  });
+}
+
+function getAllDayLogs() {
+  return getAll('dayLogs');
+}
+
+function putDayLogRecord(record) {
+  return new Promise((resolve) => {
+    const tx = db.transaction('dayLogs', 'readwrite');
+    const req = tx.objectStore('dayLogs').put(record);
+    req.onsuccess = () => resolve();
+  });
+}
+
+function deleteDayLogRecord(dateStr) {
+  return new Promise((resolve) => {
+    const tx = db.transaction('dayLogs', 'readwrite');
+    const req = tx.objectStore('dayLogs').delete(dateStr);
+    req.onsuccess = () => resolve();
+  });
+}
+
+function normalizeDayLogEntries(logRecord) {
+  if (!logRecord) return [];
+  if (Array.isArray(logRecord.entries)) {
+    return logRecord.entries.map((entry, idx) => ({
+      id: entry.id || `${logRecord.date}-${idx}-${entry.createdAt || Date.now()}`,
+      text: entry.text || '',
+      label: entry.label || 'General',
+      createdAt: entry.createdAt || logRecord.updatedAt || Date.now(),
+      updatedAt: entry.updatedAt || entry.createdAt || logRecord.updatedAt || Date.now()
+    }));
+  }
+  if (logRecord.text) {
+    return [{
+      id: `${logRecord.date}-legacy`,
+      text: logRecord.text,
+      label: logRecord.label || 'General',
+      createdAt: logRecord.updatedAt || Date.now(),
+      updatedAt: logRecord.updatedAt || Date.now()
+    }];
   }
   return [];
 }
 
-function resetPersonFormForCreate() {
-  editingPersonPhoto = null;
-  document.getElementById('person-form-heading').textContent = 'Add Person';
-  document.getElementById('person-form').reset();
-  setDropdownValue('person-type-search', 'person-type', customPersonTypes[0] || 'General');
-  document.getElementById('person-id').value = '';
-  document.getElementById('person-serial-code').value = '';
-  const remCb = document.getElementById('person-reminder-enabled');
-  const remSel = document.getElementById('person-reminder-days');
-  if (remCb) remCb.checked = false;
-  if (remSel) {
-    remSel.value = '30';
-    remSel.disabled = true;
-  }
-  document.getElementById('person-photo-preview').innerHTML = '';
-  document.getElementById('phones-container').innerHTML = '';
-  document.getElementById('emails-container').innerHTML = '';
-  document.getElementById('relationships-container').innerHTML = '';
+function formatLogEntryTimestamp(ts) {
+  const d = new Date(ts || Date.now());
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-function openFullPhotoModal(src, title = 'Photo') {
-  if (!src) return;
-  document.getElementById('photo-viewer-title').textContent = title;
-  document.getElementById('photo-viewer-img').src = src;
-  document.getElementById('photo-viewer-modal').classList.remove('hidden');
+function formatLogDateBadge(dateStr, ts) {
+  const d = parseLocalDate(dateStr) || new Date(ts || Date.now());
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-async function handlePersonPhotoInputChange(e) {
-  const preview = document.getElementById('person-photo-preview');
-  const file = e.target.files && e.target.files[0];
-  const imgSrc = file ? await readAsDataURL(file) : editingPersonPhoto;
-  if (imgSrc) {
-    preview.innerHTML = `<img src="${imgSrc}" alt="Photo preview" onclick="openFullPhotoModal('${escapeJsArg(imgSrc)}', 'Photo Preview')">`;
-  } else {
-    preview.innerHTML = '';
-  }
+function renderTextWithMentions(rawText) {
+  const escaped = escapeHtml(rawText || '');
+  const people = Array.isArray(window.cachedPeople) ? window.cachedPeople : [];
+  if (!people.length) return escaped;
+
+  const sortedNames = [...people]
+    .map(p => (p.name || '').trim())
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+
+  let html = escaped;
+  sortedNames.forEach(name => {
+    const escName = escapeHtml(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`@${escName}(?=\\b|\\s|[.,!?;:]|$)`, 'gi');
+    html = html.replace(regex, (match) => `<span class="mention-tag-pill">${match}</span>`);
+  });
+  return html;
 }
 
-function selectPersonType(typeName) {
-  currentPersonType = typeName;
-  renderPeople();
-}
+function attachAtMentionAutocomplete(textareaEl, dropdownEl) {
+  if (!textareaEl || !dropdownEl || textareaEl.dataset.mentionBound === '1') return;
+  textareaEl.dataset.mentionBound = '1';
 
-function addPersonTypePrompt(prefill = '') {
-  const name = prompt('Enter new Person Type:', prefill || '');
-  if (name && name.trim()) {
-    const clean = name.trim();
-    if (!customPersonTypes.includes(clean)) {
-      customPersonTypes.push(clean);
+  const hideDropdown = () => {
+    dropdownEl.classList.add('hidden');
+    dropdownEl.innerHTML = '';
+  };
+
+  const renderMatches = () => {
+    const val = textareaEl.value;
+    const caret = textareaEl.selectionStart || 0;
+    const beforeCaret = val.slice(0, caret);
+    const match = beforeCaret.match(/(?:^|\s)@([^@\n]*)$/);
+    if (!match) {
+      hideDropdown();
+      return;
     }
-    currentPersonType = clean;
-    setDropdownValue('person-type-search', 'person-type', clean);
-    renderPeople();
-  }
-}
 
-function renderPersonTypeChips() {
-  const chipsContainer = document.getElementById('person-type-chips');
-  if (!chipsContainer) return;
-  const allTypes = ['All', ...customPersonTypes];
-  chipsContainer.innerHTML = allTypes.map(t => `
-    <div class="chip ${currentPersonType === t ? 'active' : ''}" onclick="selectPersonType('${escapeJsArg(t)}')">${escapeHtml(t)}</div>
-  `).join('');
-}
+    const query = match[1].toLowerCase().trim();
+    const people = Array.isArray(window.cachedPeople) ? window.cachedPeople : [];
+    const filtered = people.filter(p =>
+      (p.name || '').toLowerCase().includes(query) ||
+      (p.code || '').toLowerCase().includes(query)
+    ).slice(0, 8);
 
-async function renderPeople() {
-  const [people, tasks, events, reminders] = await Promise.all([
-    getAll('people'),
-    getAll('tasks'),
-    getAll('events'),
-    getAll('reminders')
-  ]);
+    if (!filtered.length) {
+      dropdownEl.innerHTML = '<div class="mention-item text-muted">No matching person</div>';
+      dropdownEl.classList.remove('hidden');
+      return;
+    }
 
-  customPersonTypes = [...new Set([
-    'General',
-    ...people.map(p => p.type).filter(Boolean),
-    ...customPersonTypes
-  ])];
+    dropdownEl.innerHTML = filtered.map(p => `
+      <div class="mention-item" data-person-name="${escapeHtml(p.name)}">
+        <span><strong>${escapeHtml(p.name)}</strong></span>
+        <span class="text-muted" style="font-size:11px;">${escapeHtml(p.code || '')}</span>
+      </div>
+    `).join('');
 
-  renderPersonTypeChips();
-
-  const curTypeVal = document.getElementById('person-type')?.value;
-  if (!curTypeVal || !customPersonTypes.includes(curTypeVal)) {
-    setDropdownValue('person-type-search', 'person-type', customPersonTypes[0] || 'General');
-  }
-
-  const q = peopleSearchQuery;
-  const filteredPeople = people
-    .filter(p => currentPersonType === 'All' || (p.type || 'General') === currentPersonType)
-    .filter(p => {
-      if (!q) return true;
-      const inName = (p.name || '').toLowerCase().includes(q);
-      const inCode = (p.code || '').toLowerCase().includes(q);
-      const inType = (p.type || '').toLowerCase().includes(q);
-      const inPhones = Array.isArray(p.phones) && p.phones.some(ph => String(ph).toLowerCase().includes(q));
-      const inEmails = Array.isArray(p.emails) && p.emails.some(em => String(em).toLowerCase().includes(q));
-      return inName || inCode || inType || inPhones || inEmails;
-    })
-    .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-
-  const peopleList = document.getElementById('people-list');
-  peopleList.innerHTML = '';
-
-  if (!filteredPeople.length) {
-    peopleList.innerHTML = `<div class="text-muted" style="font-size:13px;">${(q || currentPersonType !== 'All') ? 'No matching people found.' : 'No contacts added yet.'}</div>`;
-    window.cachedPeople = people;
-    return;
-  }
-
-  filteredPeople.forEach(p => {
-    const item = document.createElement('div');
-    item.className = 'person-row-card';
-
-    const header = document.createElement('div');
-    header.className = 'person-card-header';
-
-    if (p.photo) {
-      const img = document.createElement('img');
-      img.src = p.photo;
-      img.className = 'photo-avatar clickable-photo';
-      img.alt = p.name;
-      img.title = 'View full photo';
-      img.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        openFullPhotoModal(p.photo, `${p.name} (${p.code})`);
+    dropdownEl.querySelectorAll('.mention-item[data-person-name]').forEach(item => {
+      item.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        const chosenName = item.dataset.personName;
+        const atIndex = beforeCaret.lastIndexOf('@');
+        const prefix = val.slice(0, atIndex);
+        const suffix = val.slice(caret);
+        const inserted = `@${chosenName} `;
+        textareaEl.value = prefix + inserted + suffix;
+        const newPos = (prefix + inserted).length;
+        textareaEl.focus();
+        textareaEl.setSelectionRange(newPos, newPos);
+        hideDropdown();
       });
-      header.appendChild(img);
-    } else {
-      const avatar = document.createElement('div');
-      avatar.className = 'photo-avatar';
-      const initials = (p.name || 'P').split(' ').map(s => s[0]).join('').slice(0, 2).toUpperCase();
-      avatar.textContent = initials || '👤';
-      header.appendChild(avatar);
-    }
+    });
 
-    const hasDirectRel = Array.isArray(p.relationships) && p.relationships.length > 0;
-    const hasIncomingRel = people.some(other =>
-      String(other.id) !== String(p.id) &&
-      Array.isArray(other.relationships) &&
-      other.relationships.some(r => String(r.targetId) === String(p.id))
-    );
-    const hasRelationship = hasDirectRel || hasIncomingRel;
+    dropdownEl.classList.remove('hidden');
+  };
 
-    const pNameLower = String(p.name || '').trim().toLowerCase();
-    const personMatchingEvents = events.filter(ev =>
-      Array.isArray(ev.persons) && ev.persons.some(pn => String(pn).trim().toLowerCase() === pNameLower)
-    );
-    const hasBirthday = personMatchingEvents.some(ev => String(ev.type || '').trim().toLowerCase() === 'birthday');
-    const hasAnniversary = personMatchingEvents.some(ev => String(ev.type || '').trim().toLowerCase() === 'anniversary');
+  textareaEl.addEventListener('input', renderMatches);
+  textareaEl.addEventListener('click', renderMatches);
+  textareaEl.addEventListener('blur', () => {
+    setTimeout(hideDropdown, 160);
+  });
+}
 
-    const infoCol = document.createElement('div');
-    const titleDiv = document.createElement('div');
-    titleDiv.className = 'item-title';
-    titleDiv.textContent = p.name;
-    const codeDiv = document.createElement('div');
-    codeDiv.className = 'person-code-subline';
-    codeDiv.textContent = `${p.code || ''} • ${p.type || 'General'}`;
-    const rbaRow = document.createElement('div');
-    rbaRow.className = 'person-rba-row';
-    rbaRow.innerHTML = `
-      <span class="rba-circle ${hasRelationship ? 'active-r' : ''}" title="Relationship">R</span>
-      <span class="rba-circle ${hasBirthday ? 'active-b' : ''}" title="Birthday">B</span>
-      <span class="rba-circle ${hasAnniversary ? 'active-a' : ''}" title="Anniversary">A</span>
-    `;
-    infoCol.appendChild(titleDiv);
-    infoCol.appendChild(codeDiv);
-    infoCol.appendChild(rbaRow);
-    header.appendChild(infoCol);
+async function syncTaggedPeopleNotesFromLog(dateStr, logText) {
+  if (!logText || !logText.includes('@')) return;
+  const people = await getAll('people');
+  if (!people.length) return;
 
-    const rightCol = document.createElement('div');
-    rightCol.className = 'person-right-actions';
+  const lowerText = logText.toLowerCase();
+  const noteDate = formatLogDateBadge(dateStr);
+  const noteEntryText = `[${noteDate} Log] ${logText.trim()}`;
 
-    const topBadgesRow = document.createElement('div');
-    topBadgesRow.className = 'person-top-badges';
-
-    const remStats = getPersonReminderCompletionStats(p, reminders);
-    if (remStats) {
-      const scoreBadge = document.createElement('button');
-      scoreBadge.type = 'button';
-      scoreBadge.className = 'person-score-pill';
-      scoreBadge.textContent = `${remStats.pct}%`;
-      scoreBadge.title = `${remStats.completedCount}/${remStats.dueCount} instances completed — Tap to open month view`;
-      scoreBadge.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        openReminderHabitCalendar(remStats.reminderId);
-      });
-      topBadgesRow.appendChild(scoreBadge);
-    }
-
-    let resolvedRelLabel = (Array.isArray(p.relationships) && p.relationships.length && p.relationships[0].relName)
-      ? p.relationships[0].relName
-      : '';
-    if (!resolvedRelLabel) {
-      const incomingOwner = people.find(other =>
-        String(other.id) !== String(p.id) &&
-        Array.isArray(other.relationships) &&
-        other.relationships.some(r => String(r.targetId) === String(p.id))
-      );
-      if (incomingOwner) {
-        const incRel = incomingOwner.relationships.find(r => String(r.targetId) === String(p.id));
-        resolvedRelLabel = getInverseRelationshipLabel(incRel.relName);
+  for (const person of people) {
+    const pName = (person.name || '').trim();
+    if (!pName) continue;
+    if (lowerText.includes(`@${pName.toLowerCase()}`)) {
+      const existingNotes = getNormalizedPersonNotes(person);
+      const alreadyLogged = existingNotes.some(n => n.text === noteEntryText);
+      if (!alreadyLogged) {
+        existingNotes.unshift({
+          id: `${Date.now()}-${person.id}-${Math.random().toString(36).slice(2, 6)}`,
+          text: noteEntryText,
+          createdAt: Date.now()
+        });
+        person.notesList = existingNotes;
+        person.notes = existingNotes.map(n => n.text).join('\n');
+        await saveItem('people', person);
       }
     }
-    const primaryRel = resolvedRelLabel || (p.type || 'General');
-    const relBadge = document.createElement('span');
-    relBadge.className = 'person-rel-badge';
-    relBadge.textContent = primaryRel;
-    topBadgesRow.appendChild(relBadge);
-
-    rightCol.appendChild(topBadgesRow);
-
-    const iconsRow = document.createElement('div');
-    iconsRow.className = 'quick-contact-icons';
-
-    const firstPhone = Array.isArray(p.phones) && p.phones.length ? String(p.phones[0]).replace(/[^+\d]/g, '') : '';
-    const telLink = document.createElement('a');
-    telLink.className = `quick-icon-pill ${firstPhone ? '' : 'disabled'}`;
-    telLink.href = firstPhone ? `tel:${encodeURIComponent(firstPhone)}` : '#';
-    telLink.title = firstPhone ? `Call ${p.phones[0]}` : 'No phone';
-    telLink.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>';
-    telLink.addEventListener('click', (ev) => ev.stopPropagation());
-
-    const firstEmail = Array.isArray(p.emails) && p.emails.length ? String(p.emails[0]).trim() : '';
-    const mailLink = document.createElement('a');
-    mailLink.className = `quick-icon-pill ${firstEmail ? '' : 'disabled'}`;
-    mailLink.href = firstEmail ? `mailto:${encodeURIComponent(firstEmail)}` : '#';
-    mailLink.title = firstEmail ? `Email ${firstEmail}` : 'No email';
-    mailLink.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>';
-    mailLink.addEventListener('click', (ev) => ev.stopPropagation());
-
-    iconsRow.appendChild(telLink);
-    iconsRow.appendChild(mailLink);
-    rightCol.appendChild(iconsRow);
-
-    item.appendChild(header);
-    item.appendChild(rightCol);
-    item.addEventListener('click', () => {
-      isPersonDetailEditing = false;
-      personEditDraft = null;
-      showPersonDetails(p, people, tasks, events, reminders);
-    });
-    addLongPressHandler(item, () => openActionModal('people', p));
-    peopleList.appendChild(item);
-  });
-
-  window.cachedPeople = people;
+  }
 }
 
-function addDynamicField(containerId, name, value = '') {
-  const container = document.getElementById(containerId);
-  const row = document.createElement('div');
-  row.className = 'dynamic-row';
-  row.innerHTML = `
-    <input type="text" name="${name}" value="${escapeHtml(value)}" placeholder="Enter ${name}...">
-    <button type="button" class="btn-sm" onclick="this.parentElement.remove()">X</button>
-  `;
-  container.appendChild(row);
+async function stepDayDetailsModal(deltaDays) {
+  if (!activeDayModalDateStr) return;
+  const currentObj = parseLocalDate(activeDayModalDateStr);
+  const nextObj = new Date(currentObj.getFullYear(), currentObj.getMonth(), currentObj.getDate() + deltaDays);
+  const nextStr = toIsoDateStr(nextObj);
+  await showDayDetails(getDayNameFromDate(nextObj), nextStr, null, null, null, nextObj);
 }
 
-function createSearchableRelationshipRowHtml({ targetId = '', targetName = '', relName = '', rowIndex = 0, mode = 'modal' }) {
-  const uid = `${mode}-rel-${rowIndex}-${Math.random().toString(36).slice(2, 6)}`;
-  return `
-    <div class="dynamic-row rel-dynamic-row" data-rel-uid="${uid}">
-      <div class="searchable-select-container" style="flex:1;">
-        <input
-          type="text"
-          class="rel-person-search-input"
-          id="${uid}-search"
-          value="${escapeHtml(targetName)}"
-          placeholder="Search person..."
-          autocomplete="off"
-          onfocus="renderRelPersonDropdown('${uid}')"
-          oninput="renderRelPersonDropdown('${uid}')"
-        >
-        <input type="hidden" class="rel-target-hidden" name="rel-target" id="${uid}-hidden" value="${escapeHtml(targetId)}">
-        <div id="${uid}-results" class="search-results-dropdown hidden"></div>
-      </div>
-      <input type="text" class="rel-name-input" name="rel-name" value="${escapeHtml(relName)}" placeholder="Relationship (e.g. Spouse)" style="flex:1;">
-      <button type="button" class="btn-sm" onclick="this.closest('.rel-dynamic-row').remove()">X</button>
+async function showDayDetails(dayName, dateStr, tasks, dayEvents, dayReminders, dayDateObj) {
+  activeDayModalDateStr = dateStr;
+  const resolvedDateObj = dayDateObj ? parseLocalDate(dayDateObj) : parseLocalDate(dateStr);
+
+  const allTasks = tasks || await getAll('tasks');
+  const allEvents = await getAll('events');
+  const allReminders = await getAll('reminders');
+
+  const resolvedTasks = allTasks.filter(t => isTaskCompletedOnDate(t, dateStr));
+  const resolvedEvents = dayEvents || allEvents.filter(ev => isEventOnDate(ev, resolvedDateObj));
+  const resolvedReminders = dayReminders || allReminders.filter(r => isReminderOnDate(r, resolvedDateObj));
+
+  const regKey = getRegularCalendarKey(resolvedDateObj);
+  const secKey = getSecondaryCalendarKey(resolvedDateObj);
+
+  document.getElementById('day-modal-date-left').textContent = regKey;
+  document.getElementById('day-modal-day-center').textContent = dayName;
+  document.getElementById('day-modal-sec-right').textContent = secKey;
+
+  const dayToggle = document.getElementById('day-view-reminders-toggle');
+  const modeLbl = document.getElementById('day-view-mode-label');
+  if (dayToggle) dayToggle.checked = dayViewShowReminders;
+  if (modeLbl) modeLbl.textContent = dayViewShowReminders ? 'Reminders' : 'Tasks & Events';
+
+  const body = document.getElementById('day-modal-body');
+  body.innerHTML = '';
+
+  if (dayViewShowReminders) {
+    body.innerHTML += `<h4>Reminders (${resolvedReminders.length})</h4>`;
+    if (resolvedReminders.length) {
+      const remContainer = document.createElement('div');
+      remContainer.className = 'item-list';
+      remContainer.style.marginBottom = '10px';
+      const todayStr = toIsoDateStr(getTodayLocal());
+
+      resolvedReminders.forEach(r => {
+        const mode = getReminderMode(r);
+        const dayOccs = getReminderOccurrencesOnDate(r, resolvedDateObj);
+        dayOccs.forEach(occ => {
+          const isRoutineNotToday = mode === 'routine' && occ.date !== todayStr;
+          const row = document.createElement('div');
+          row.className = `occurrence-item ${occ.completed ? 'completed' : ''} ${isRoutineNotToday ? 'disabled-day' : ''}`;
+
+          const left = document.createElement('label');
+          left.className = 'occurrence-left';
+
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.checked = Boolean(occ.completed);
+          cb.disabled = isRoutineNotToday;
+          cb.addEventListener('change', () => toggleReminderOccurrenceCompletion(r.id, occ.date));
+
+          const badgeHtml = mode === 'routine'
+            ? '<span class="routine-badge">Routine</span>'
+            : (mode === 'alert' ? '<span class="alert-badge">Alert</span>' : '');
+
+          const label = document.createElement('span');
+          label.className = 'occurrence-label';
+          label.innerHTML = `${escapeHtml(r.title)} (${escapeHtml(r.aspect || 'Daily')}) ${badgeHtml}`;
+
+          left.appendChild(cb);
+          left.appendChild(label);
+          row.appendChild(left);
+          remContainer.appendChild(row);
+        });
+      });
+
+      body.appendChild(remContainer);
+    } else {
+      body.innerHTML += '<p class="text-muted">No reminders for this day.</p>';
+    }
+  } else {
+    body.innerHTML += `<h4>Tasks Completed on ${escapeHtml(dateStr)} (${resolvedTasks.length})</h4>`;
+    if (resolvedTasks.length) {
+      const taskListDiv = document.createElement('div');
+      resolvedTasks.forEach(t => {
+        const tRow = document.createElement('div');
+        tRow.className = 'day-task-clickable completed';
+        tRow.textContent = `${t.title} [${t.subType || 'General'}]`;
+        tRow.title = 'Click to mark incomplete';
+        tRow.addEventListener('click', () => toggleTaskCompletionState(t.id, dateStr));
+        taskListDiv.appendChild(tRow);
+      });
+      body.appendChild(taskListDiv);
+    } else {
+      body.innerHTML += '<p class="text-muted">No tasks completed on this day.</p>';
+    }
+
+    body.innerHTML += `<h4 style="margin-top:10px;">Events (${resolvedEvents.length})</h4>`;
+    if (resolvedEvents.length) {
+      const evListDiv = document.createElement('div');
+      resolvedEvents.forEach(ev => {
+        const isDone = isEventCompletedForDate(ev, resolvedDateObj);
+        const evRow = document.createElement('div');
+        evRow.className = `day-task-clickable ${isDone ? 'completed' : ''}`;
+        evRow.textContent = `${ev.type}: ${ev.persons && ev.persons.length ? ev.persons.join(', ') : ''}`;
+        evRow.title = 'Click to toggle event completion';
+        evRow.addEventListener('click', () => toggleEventCompletion(ev.id, dateStr));
+        evListDiv.appendChild(evRow);
+      });
+      body.appendChild(evListDiv);
+    } else {
+      body.innerHTML += '<p class="text-muted">No events on this day.</p>';
+    }
+  }
+
+  const logRecord = await getDayLog(dateStr);
+  const logEntries = normalizeDayLogEntries(logRecord);
+  const logSection = document.createElement('div');
+  logSection.className = 'day-log-box';
+  logSection.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+      <h4 style="margin:0;">Day Logs (${logEntries.length})</h4>
+      <button type="button" id="toggle-add-day-log-btn" class="btn btn-mint btn-sm">+ Log</button>
     </div>
+    <div id="new-day-log-form" class="hidden" style="margin-bottom:10px;">
+      <input type="text" id="new-day-log-label" placeholder="Label (e.g., General, Work, Reflection)..." style="margin-bottom:6px;">
+      <div class="mention-textarea-wrap">
+        <textarea id="new-day-log-textarea" class="day-log-textarea" placeholder="Write a log entry... (type @ to tag someone)"></textarea>
+        <div id="day-log-mention-dropdown" class="mention-dropdown hidden"></div>
+      </div>
+      <div class="day-log-actions">
+        <button type="button" id="save-new-day-log-btn" class="btn btn-mint btn-sm">Save Log</button>
+        <button type="button" id="cancel-new-day-log-btn" class="btn btn-secondary btn-sm">Cancel</button>
+      </div>
+    </div>
+    <div id="day-log-entries-list"></div>
   `;
-}
+  body.appendChild(logSection);
 
-function renderRelPersonDropdown(uid) {
-  const searchEl = document.getElementById(`${uid}-search`);
-  const hiddenEl = document.getElementById(`${uid}-hidden`);
-  const resultsEl = document.getElementById(`${uid}-results`);
-  if (!searchEl || !hiddenEl || !resultsEl) return;
-
-  const q = searchEl.value.toLowerCase().trim();
-  const people = window.cachedPeople || [];
-  const filtered = people.filter(p =>
-    (p.name || '').toLowerCase().includes(q) ||
-    (p.code || '').toLowerCase().includes(q)
+  window.cachedPeople = await getAll('people');
+  attachAtMentionAutocomplete(
+    document.getElementById('new-day-log-textarea'),
+    document.getElementById('day-log-mention-dropdown')
   );
 
-  if (!filtered.length) {
-    resultsEl.innerHTML = '<div class="search-result-item text-muted">No matching person</div>';
-  } else {
-    resultsEl.innerHTML = filtered.map(p => `
-      <div class="search-result-item ${String(p.id) === String(hiddenEl.value) ? 'selected' : ''}"
-           onclick="selectRelPersonOption('${uid}', '${p.id}', '${escapeJsArg(p.name)}')">
-        ${escapeHtml(p.name)} (${escapeHtml(p.code || '')})
-      </div>
-    `).join('');
-  }
-  resultsEl.classList.remove('hidden');
-}
-
-function selectRelPersonOption(uid, personId, personName) {
-  const searchEl = document.getElementById(`${uid}-search`);
-  const hiddenEl = document.getElementById(`${uid}-hidden`);
-  const resultsEl = document.getElementById(`${uid}-results`);
-  if (searchEl) searchEl.value = personName;
-  if (hiddenEl) hiddenEl.value = personId;
-  if (resultsEl) resultsEl.classList.add('hidden');
-}
-
-document.addEventListener('click', (e) => {
-  if (!e.target.closest('.rel-dynamic-row')) {
-    document.querySelectorAll('.rel-dynamic-row .search-results-dropdown').forEach(el => el.classList.add('hidden'));
-  }
-});
-
-function addRelationshipField(targetId = '', relName = '') {
-  const container = document.getElementById('relationships-container');
-  const people = window.cachedPeople || [];
-  const targetPerson = people.find(p => String(p.id) === String(targetId));
-  const targetName = targetPerson ? targetPerson.name : '';
-  const wrapper = document.createElement('div');
-  wrapper.innerHTML = createSearchableRelationshipRowHtml({
-    targetId,
-    targetName,
-    relName,
-    rowIndex: container.children.length,
-    mode: 'modal'
-  });
-  container.appendChild(wrapper.firstElementChild);
-}
-
-async function handlePersonSubmit(e) {
-  e.preventDefault();
-  const id = document.getElementById('person-id').value;
-  const people = await getAll('people');
-
-  let code = document.getElementById('person-serial-code').value;
-  if (!code) code = generateNextPersonCode(people);
-
-  const photoInput = document.getElementById('person-photo-input');
-  let photoData = id ? editingPersonPhoto : null;
-  if (photoInput.files && photoInput.files[0]) {
-    photoData = await readAsDataURL(photoInput.files[0]);
-  }
-
-  const phones = Array.from(document.querySelectorAll('#person-form input[name="phone"]')).map(i => i.value.trim()).filter(Boolean);
-  const emails = Array.from(document.querySelectorAll('#person-form input[name="email"]')).map(i => i.value.trim()).filter(Boolean);
-
-  const relRows = document.querySelectorAll('#person-form .rel-dynamic-row');
-  const relationships = [];
-  relRows.forEach(row => {
-    const targetId = row.querySelector('.rel-target-hidden')?.value;
-    const relName = row.querySelector('.rel-name-input')?.value.trim();
-    if (targetId) {
-      relationships.push({ targetId, relName: relName || 'Related' });
+  const renderLogEntriesList = () => {
+    const listEl = document.getElementById('day-log-entries-list');
+    if (!listEl) return;
+    if (!logEntries.length) {
+      listEl.innerHTML = '<p class="text-muted" style="font-size:13px;">No logs added for this day.</p>';
+      return;
     }
-  });
 
-  const personType = document.getElementById('person-type')?.value || document.getElementById('person-type-search')?.value.trim() || 'General';
-  if (!customPersonTypes.includes(personType)) {
-    customPersonTypes.push(personType);
-  }
-
-  const reminderEnabled = Boolean(document.getElementById('person-reminder-enabled')?.checked);
-  const reminderDays = parseInt(document.getElementById('person-reminder-days')?.value, 10) || 30;
-
-  const notesText = document.getElementById('person-notes').value || '';
-  const existingPerson = id ? people.find(item => item.id == parseInt(id, 10)) : null;
-  const previousRelationships = existingPerson && Array.isArray(existingPerson.relationships)
-    ? existingPerson.relationships.map(r => ({ ...r }))
-    : [];
-
-  let notesList = existingPerson ? normalizePersonNotes(existingPerson) : [];
-  if (!id && notesText.trim()) {
-    notesList = notesText.trim().split('\n').map(s => s.trim()).filter(Boolean).map((line, i) => ({
-      id: `${Date.now()}-${i}`,
-      text: line,
-      createdAt: Date.now()
-    }));
-  } else if (existingPerson && notesText.trim() !== (existingPerson.notes || '').trim()) {
-    notesList = notesText.trim().split('\n').map(s => s.trim()).filter(Boolean).map((line, i) => ({
-      id: `${Date.now()}-${i}`,
-      text: line,
-      createdAt: Date.now()
-    }));
-  }
-
-  const person = {
-    code,
-    name: document.getElementById('person-name').value.trim(),
-    type: personType,
-    photo: photoData,
-    phones,
-    emails,
-    relationships,
-    reminderEnabled,
-    reminderDays,
-    notes: notesList.map(n => n.text).join('\n'),
-    notesList
-  };
-  if (id) person.id = parseInt(id, 10);
-
-  const savedId = await saveItem('people', person);
-  person.id = id ? parseInt(id, 10) : savedId;
-  await syncBidirectionalRelationships(person, previousRelationships);
-  await syncPersonReminder(person);
-
-  resetPersonFormForCreate();
-  document.getElementById('add-person-modal')?.classList.add('hidden');
-  renderPeople();
-  renderReminders();
-  renderHome();
-}
-
-function generateNextPersonCode(people) {
-  if (people.length === 0) return 'P00001';
-  const codes = people.map(p => p.code).filter(Boolean).sort();
-  const lastCode = codes[codes.length - 1];
-  const prefix = lastCode.charAt(0);
-  const num = parseInt(lastCode.slice(1), 10) + 1;
-  if (num > 99999) {
-    return `${String.fromCharCode(prefix.charCodeAt(0) + 1)}00001`;
-  }
-  return `${prefix}${String(num).padStart(5, '0')}`;
-}
-
-function readAsDataURL(file) {
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.readAsDataURL(file);
-  });
-}
-
-// --- UNIFIED PERSON VIEW & DIRECT IN-BOX EDIT ---
-function showPersonDetails(p, allPeople, tasks, events, allReminders = []) {
-  activeDetailPersonId = p.id;
-  window.cachedPeople = allPeople;
-  const modal = document.getElementById('person-details-modal');
-  const body = document.getElementById('person-details-body');
-
-  const personTasks = tasks.filter(t => t.assigned == p.id);
-  const personEvents = events.filter(ev => ev.persons && ev.persons.includes(p.name));
-  const notesList = normalizePersonNotes(p);
-  const remStats = getPersonReminderCompletionStats(p, allReminders);
-
-  if (isPersonDetailEditing) {
-    const draft = personEditDraft || {
-      name: p.name || '',
-      type: p.type || 'General',
-      photo: p.photo || null,
-      reminderEnabled: Boolean(p.reminderEnabled),
-      reminderDays: p.reminderDays || 30,
-      phones: Array.isArray(p.phones) ? [...p.phones] : [],
-      emails: Array.isArray(p.emails) ? [...p.emails] : [],
-      relationships: Array.isArray(p.relationships) ? p.relationships.map(r => ({ ...r })) : [],
-      notesList: notesList.map(n => ({ ...n }))
-    };
-    personEditDraft = draft;
-
-    const photoPreviewHtml = draft.photo
-      ? `<img id="direct-edit-photo-img" src="${draft.photo}" style="width:88px;height:88px;border-radius:50%;object-fit:cover;" class="clickable-photo" alt="${escapeHtml(draft.name)}" onclick="openFullPhotoModal('${escapeJsArg(draft.photo)}', '${escapeJsArg(draft.name)}')">`
-      : `<div id="direct-edit-photo-placeholder" style="font-size:40px;">👤</div>`;
-
-    const phonesEditHtml = draft.phones.map((ph, idx) => `
-      <div class="dynamic-row" data-phone-row="${idx}">
-        <input type="text" class="direct-edit-phone-input" value="${escapeHtml(ph)}" placeholder="Phone number...">
-        <button type="button" class="btn-sm" onclick="this.parentElement.remove()">X</button>
-      </div>
-    `).join('');
-
-    const emailsEditHtml = draft.emails.map((em, idx) => `
-      <div class="dynamic-row" data-email-row="${idx}">
-        <input type="text" class="direct-edit-email-input" value="${escapeHtml(em)}" placeholder="Email address...">
-        <button type="button" class="btn-sm" onclick="this.parentElement.remove()">X</button>
-      </div>
-    `).join('');
-
-    const relsEditHtml = draft.relationships.map((r, idx) => {
-      const target = allPeople.find(ap => String(ap.id) === String(r.targetId));
-      return createSearchableRelationshipRowHtml({
-        targetId: r.targetId || '',
-        targetName: target ? target.name : '',
-        relName: r.relName || '',
-        rowIndex: idx,
-        mode: 'direct'
-      });
-    }).join('');
-
-    const notesEditHtml = draft.notesList.map((n, idx) => `
-      <div class="dynamic-row" data-note-row="${idx}">
-        <input type="text" class="direct-edit-note-input" value="${escapeHtml(n.text)}" placeholder="Note...">
-        <button type="button" class="btn-sm" onclick="this.parentElement.remove()">X</button>
-      </div>
-    `).join('');
-
-    body.innerHTML = `
-      <div style="text-align:center; margin-bottom:14px;">
-        <div id="direct-edit-photo-wrap">${photoPreviewHtml}</div>
-        <div style="margin-top:8px;">
-          <label class="btn-sm" style="display:inline-block; cursor:pointer;">
-            Change Photo
-            <input type="file" id="direct-edit-photo-input" accept="image/*" class="hidden" onchange="handleDirectPersonPhotoChange(event)">
-          </label>
+    listEl.innerHTML = '';
+    logEntries.forEach((entry, idx) => {
+      const card = document.createElement('div');
+      card.className = 'day-log-entry';
+      card.title = 'Long-press for Edit or Delete options';
+      card.innerHTML = `
+        <div class="day-log-entry-header">
+          <span class="journal-label-badge">${escapeHtml(entry.label || 'General')}</span>
+          <span class="text-muted" style="font-size:11px;">${escapeHtml(formatLogEntryTimestamp(entry.createdAt))}</span>
         </div>
-        <div style="margin-top:10px;">
-          <input type="text" id="direct-edit-name" value="${escapeHtml(draft.name)}" placeholder="Full Name" style="text-align:center; font-weight:700; font-size:16px;">
-        </div>
-        <div style="margin-top:6px;">
-          <input type="text" id="direct-edit-type" list="direct-person-types-datalist" value="${escapeHtml(draft.type)}" placeholder="Type (e.g. Family, Friends)" style="text-align:center; font-size:12px;">
-          <datalist id="direct-person-types-datalist">
-            ${customPersonTypes.map(t => `<option value="${escapeHtml(t)}"></option>`).join('')}
-          </datalist>
-        </div>
-      </div>
-
-      <div class="person-box-section">
-        <h4>Connect Reminder (Alert)</h4>
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
-          <label class="checkbox-inline" for="direct-edit-reminder-enabled">
-            <input type="checkbox" id="direct-edit-reminder-enabled" ${draft.reminderEnabled ? 'checked' : ''} onchange="document.getElementById('direct-edit-reminder-days').disabled = !this.checked">
-            <span>Reminder</span>
-          </label>
-          <select id="direct-edit-reminder-days" class="compact-days-select" ${draft.reminderEnabled ? '' : 'disabled'}>
-            <option value="7" ${Number(draft.reminderDays) === 7 ? 'selected' : ''}>7 days</option>
-            <option value="15" ${Number(draft.reminderDays) === 15 ? 'selected' : ''}>15 days</option>
-            <option value="30" ${Number(draft.reminderDays) === 30 ? 'selected' : ''}>30 days</option>
-            <option value="90" ${Number(draft.reminderDays) === 90 ? 'selected' : ''}>90 days</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="person-box-section">
-        <div class="person-notes-header">
-          <h4>Phone Numbers</h4>
-          <button type="button" class="plus-mini-btn" onclick="addDirectEditPhoneRow()">+</button>
-        </div>
-        <div id="direct-edit-phones-list">${phonesEditHtml}</div>
-      </div>
-
-      <div class="person-box-section">
-        <div class="person-notes-header">
-          <h4>Email Addresses</h4>
-          <button type="button" class="plus-mini-btn" onclick="addDirectEditEmailRow()">+</button>
-        </div>
-        <div id="direct-edit-emails-list">${emailsEditHtml}</div>
-      </div>
-
-      <div class="person-box-section">
-        <div class="person-notes-header">
-          <h4>Relationships</h4>
-          <button type="button" class="plus-mini-btn" onclick="addDirectEditRelationshipRow()">+</button>
-        </div>
-        <div id="direct-edit-rels-list">${relsEditHtml}</div>
-      </div>
-
-      <div class="person-box-section">
-        <h4>Associated Tasks</h4>
-        ${personTasks.length ? personTasks.map(t => `<p>• ${escapeHtml(t.title)} [${escapeHtml(t.subType || 'General')}]</p>`).join('') : '<p class="text-muted">None</p>'}
-      </div>
-
-      <div class="person-box-section">
-        <h4>Associated Events</h4>
-        ${personEvents.length ? personEvents.map(ev => `<p>• ${escapeHtml(ev.type)} (${escapeHtml(ev.date)})</p>`).join('') : '<p class="text-muted">None</p>'}
-      </div>
-
-      <div class="person-box-section">
-        <div class="person-notes-header">
-          <h4>Notes</h4>
-          <button type="button" class="plus-mini-btn" onclick="addDirectEditNoteRow()">+</button>
-        </div>
-        <div id="direct-edit-notes-list">${notesEditHtml}</div>
-      </div>
-
-      <div style="margin-top:16px; display:flex; gap:8px;">
-        <button type="button" class="btn btn-mint" onclick="saveDirectPersonChanges(${p.id})">Save Changes</button>
-        <button type="button" class="btn btn-secondary" onclick="cancelDirectPersonEdit(${p.id})">Cancel</button>
-      </div>
-    `;
-    modal.classList.remove('hidden');
-    return;
-  }
-
-  const combinedRels = [];
-  const seenRelTargetIds = new Set();
-  if (Array.isArray(p.relationships)) {
-    p.relationships.forEach(r => {
-      if (r && r.targetId && !seenRelTargetIds.has(String(r.targetId))) {
-        seenRelTargetIds.add(String(r.targetId));
-        combinedRels.push({ targetId: String(r.targetId), relName: r.relName || 'Related' });
-      }
+        <div class="journal-entry-text">${renderTextWithMentions(entry.text)}</div>
+      `;
+      addLongPressHandler(card, () => openActionModal('dayLog', { date: dateStr, secDateKey: secKey, index: idx, entry }));
+      listEl.appendChild(card);
     });
-  }
-  allPeople.forEach(other => {
-    if (String(other.id) === String(p.id) || !Array.isArray(other.relationships)) return;
-    const match = other.relationships.find(r => String(r.targetId) === String(p.id));
-    if (match && !seenRelTargetIds.has(String(other.id))) {
-      seenRelTargetIds.add(String(other.id));
-      combinedRels.push({
-        targetId: String(other.id),
-        relName: getInverseRelationshipLabel(match.relName)
-      });
-    }
-  });
-
-  const relHtml = combinedRels.length
-    ? combinedRels.map(r => {
-        const target = allPeople.find(ap => String(ap.id) === String(r.targetId));
-        return target ? `<div class="person-note-item">• ${escapeHtml(r.relName)}: <span class="rel-link" onclick="openLinkedPerson(${target.id})">${escapeHtml(target.name)}</span></div>` : '';
-      }).join('') || '<p class="text-muted">None</p>'
-    : '<p class="text-muted">None</p>';
-
-  const phonesHtml = (p.phones && p.phones.length)
-    ? p.phones.map(ph => `<div class="person-note-item">• <a href="tel:${encodeURIComponent(String(ph).replace(/[^+\d]/g, ''))}" class="contact-link">${escapeHtml(ph)}</a></div>`).join('')
-    : '<p class="text-muted">None</p>';
-
-  const emailsHtml = (p.emails && p.emails.length)
-    ? p.emails.map(em => `<div class="person-note-item">• <a href="mailto:${encodeURIComponent(String(em).trim())}" class="contact-link">${escapeHtml(em)}</a></div>`).join('')
-    : '<p class="text-muted">None</p>';
-
-  const photoHtml = p.photo
-    ? `<img src="${p.photo}" style="width:88px;height:88px;border-radius:50%;object-fit:cover;" class="clickable-photo" alt="${escapeHtml(p.name)}" title="Tap for full image" onclick="openFullPhotoModal('${escapeJsArg(p.photo)}', '${escapeJsArg(`${p.name} (${p.code})`)}')">`
-    : `<div style="font-size:40px;">👤</div>`;
-
-  const notesItemsHtml = notesList.length
-    ? notesList.map(n => `<div class="person-note-item">${escapeHtml(n.text)}</div>`).join('')
-    : '<p class="text-muted">No notes added.</p>';
-
-  const reminderViewHtml = p.reminderEnabled
-    ? `<div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
-         <span>Alert every <strong>${escapeHtml(String(p.reminderDays || 30))} days</strong> (People aspect)</span>
-         ${remStats ? `<button type="button" class="person-score-pill" onclick="openReminderHabitCalendar(${remStats.reminderId})">${remStats.pct}% (${remStats.completedCount}/${remStats.dueCount})</button>` : ''}
-       </div>`
-    : '<p class="text-muted">Off</p>';
-
-  body.innerHTML = `
-    <div style="text-align:center; margin-bottom:14px;">
-      ${photoHtml}
-      <h2 style="margin-top:6px;">${escapeHtml(p.name)} (${escapeHtml(p.code)})</h2>
-      <p class="text-muted" style="font-size:12px;">Type: ${escapeHtml(p.type || 'General')}</p>
-    </div>
-
-    <div class="person-box-section">
-      <h4>Connect Reminder</h4>
-      ${reminderViewHtml}
-    </div>
-
-    <div class="person-box-section">
-      <h4>Phone Numbers</h4>
-      ${phonesHtml}
-    </div>
-
-    <div class="person-box-section">
-      <h4>Email Addresses</h4>
-      ${emailsHtml}
-    </div>
-
-    <div class="person-box-section">
-      <h4>Relationships</h4>
-      ${relHtml}
-    </div>
-
-    <div class="person-box-section">
-      <h4>Associated Tasks</h4>
-      ${personTasks.length ? personTasks.map(t => `<p>• ${escapeHtml(t.title)} [${escapeHtml(t.subType || 'General')}]</p>`).join('') : '<p class="text-muted">None</p>'}
-    </div>
-
-    <div class="person-box-section">
-      <h4>Associated Events</h4>
-      ${personEvents.length ? personEvents.map(ev => `<p>• ${escapeHtml(ev.type)} (${escapeHtml(ev.date)})</p>`).join('') : '<p class="text-muted">None</p>'}
-    </div>
-
-    <div class="person-box-section">
-      <div class="person-notes-header">
-        <h4>Notes</h4>
-        <button type="button" class="plus-mini-btn" title="Add note" aria-label="Add note" onclick="openPersonAddNoteInput(${p.id})">+</button>
-      </div>
-      <div id="person-add-note-box" class="hidden" style="margin-bottom:8px;">
-        <textarea id="person-new-note-text" rows="2" placeholder="Add another note..."></textarea>
-        <div style="display:flex; gap:8px; margin-top:6px;">
-          <button type="button" class="btn btn-mint btn-sm" onclick="savePersonAdditionalNote(${p.id})">Save Note</button>
-          <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('person-add-note-box').classList.add('hidden')">Cancel</button>
-        </div>
-      </div>
-      <div id="person-notes-list-view">${notesItemsHtml}</div>
-    </div>
-
-    <div style="margin-top:16px; display:flex; gap:8px;">
-      <button type="button" class="btn btn-mint" onclick="enterDirectPersonEdit(${p.id})">Edit Person</button>
-      <button type="button" class="btn btn-danger" onclick="deletePersonFromDetails(${p.id})">Delete</button>
-    </div>
-  `;
-  modal.classList.remove('hidden');
-}
-
-async function enterDirectPersonEdit(personId) {
-  const [people, tasks, events, reminders] = await Promise.all([
-    getAll('people'), getAll('tasks'), getAll('events'), getAll('reminders')
-  ]);
-  const p = people.find(item => item.id == personId);
-  if (!p) return;
-  isPersonDetailEditing = true;
-  const mergedRels = Array.isArray(p.relationships) ? p.relationships.map(r => ({ ...r })) : [];
-  const seenTargets = new Set(mergedRels.map(r => String(r.targetId)));
-  people.forEach(other => {
-    if (String(other.id) === String(p.id) || !Array.isArray(other.relationships)) return;
-    const incoming = other.relationships.find(r => String(r.targetId) === String(p.id));
-    if (incoming && !seenTargets.has(String(other.id))) {
-      seenTargets.add(String(other.id));
-      mergedRels.push({
-        targetId: String(other.id),
-        relName: getInverseRelationshipLabel(incoming.relName)
-      });
-    }
-  });
-
-  personEditDraft = {
-    name: p.name || '',
-    type: p.type || 'General',
-    photo: p.photo || null,
-    reminderEnabled: Boolean(p.reminderEnabled),
-    reminderDays: p.reminderDays || 30,
-    phones: Array.isArray(p.phones) ? [...p.phones] : [],
-    emails: Array.isArray(p.emails) ? [...p.emails] : [],
-    relationships: mergedRels,
-    notesList: normalizePersonNotes(p)
   };
-  showPersonDetails(p, people, tasks, events, reminders);
-}
 
-async function cancelDirectPersonEdit(personId) {
-  const [people, tasks, events, reminders] = await Promise.all([
-    getAll('people'), getAll('tasks'), getAll('events'), getAll('reminders')
-  ]);
-  const p = people.find(item => item.id == personId);
-  isPersonDetailEditing = false;
-  personEditDraft = null;
-  if (p) showPersonDetails(p, people, tasks, events, reminders);
-}
+  renderLogEntriesList();
 
-async function handleDirectPersonPhotoChange(e) {
-  const file = e.target.files && e.target.files[0];
-  if (!file || !personEditDraft) return;
-  const dataUrl = await readAsDataURL(file);
-  personEditDraft.photo = dataUrl;
-  const wrap = document.getElementById('direct-edit-photo-wrap');
-  if (wrap) {
-    wrap.innerHTML = `<img id="direct-edit-photo-img" src="${dataUrl}" style="width:88px;height:88px;border-radius:50%;object-fit:cover;" class="clickable-photo" alt="Photo">`;
-  }
-}
-
-function addDirectEditPhoneRow() {
-  const list = document.getElementById('direct-edit-phones-list');
-  if (!list) return;
-  const row = document.createElement('div');
-  row.className = 'dynamic-row';
-  row.innerHTML = `
-    <input type="text" class="direct-edit-phone-input" value="" placeholder="Phone number...">
-    <button type="button" class="btn-sm" onclick="this.parentElement.remove()">X</button>
-  `;
-  list.appendChild(row);
-  row.querySelector('input')?.focus();
-}
-
-function addDirectEditEmailRow() {
-  const list = document.getElementById('direct-edit-emails-list');
-  if (!list) return;
-  const row = document.createElement('div');
-  row.className = 'dynamic-row';
-  row.innerHTML = `
-    <input type="text" class="direct-edit-email-input" value="" placeholder="Email address...">
-    <button type="button" class="btn-sm" onclick="this.parentElement.remove()">X</button>
-  `;
-  list.appendChild(row);
-  row.querySelector('input')?.focus();
-}
-
-function addDirectEditRelationshipRow() {
-  const list = document.getElementById('direct-edit-rels-list');
-  if (!list) return;
-  const wrapper = document.createElement('div');
-  wrapper.innerHTML = createSearchableRelationshipRowHtml({
-    targetId: '',
-    targetName: '',
-    relName: '',
-    rowIndex: list.children.length,
-    mode: 'direct'
-  });
-  const rowEl = wrapper.firstElementChild;
-  list.appendChild(rowEl);
-  rowEl.querySelector('.rel-person-search-input')?.focus();
-}
-
-function addDirectEditNoteRow() {
-  const list = document.getElementById('direct-edit-notes-list');
-  if (!list) return;
-  const row = document.createElement('div');
-  row.className = 'dynamic-row';
-  row.innerHTML = `
-    <input type="text" class="direct-edit-note-input" value="" placeholder="Note...">
-    <button type="button" class="btn-sm" onclick="this.parentElement.remove()">X</button>
-  `;
-  list.appendChild(row);
-  row.querySelector('input')?.focus();
-}
-
-async function saveDirectPersonChanges(personId) {
-  const [people, tasks, events] = await Promise.all([getAll('people'), getAll('tasks'), getAll('events')]);
-  const person = people.find(item => item.id == personId);
-  if (!person) return;
-
-  const previousRelationships = Array.isArray(person.relationships)
-    ? person.relationships.map(r => ({ ...r }))
-    : [];
-
-  const name = document.getElementById('direct-edit-name')?.value.trim();
-  if (!name) return;
-
-  const pType = document.getElementById('direct-edit-type')?.value.trim() || 'General';
-  if (!customPersonTypes.includes(pType)) customPersonTypes.push(pType);
-
-  const reminderEnabled = Boolean(document.getElementById('direct-edit-reminder-enabled')?.checked);
-  const reminderDays = parseInt(document.getElementById('direct-edit-reminder-days')?.value, 10) || 30;
-
-  const phones = Array.from(document.querySelectorAll('#direct-edit-phones-list .direct-edit-phone-input'))
-    .map(inp => inp.value.trim())
-    .filter(Boolean);
-
-  const emails = Array.from(document.querySelectorAll('#direct-edit-emails-list .direct-edit-email-input'))
-    .map(inp => inp.value.trim())
-    .filter(Boolean);
-
-  const relRows = document.querySelectorAll('#direct-edit-rels-list .rel-dynamic-row');
-  const relationships = [];
-  relRows.forEach(row => {
-    const targetId = row.querySelector('.rel-target-hidden')?.value;
-    const relName = row.querySelector('.rel-name-input')?.value.trim();
-    if (targetId) {
-      relationships.push({ targetId, relName: relName || 'Related' });
+  document.getElementById('toggle-add-day-log-btn').addEventListener('click', () => {
+    const formEl = document.getElementById('new-day-log-form');
+    formEl.classList.toggle('hidden');
+    if (!formEl.classList.contains('hidden')) {
+      document.getElementById('new-day-log-textarea').focus();
     }
   });
 
-  const notesList = Array.from(document.querySelectorAll('#direct-edit-notes-list .direct-edit-note-input'))
-    .map(inp => inp.value.trim())
-    .filter(Boolean)
-    .map((text, idx) => ({
-      id: `${Date.now()}-${idx}`,
+  document.getElementById('cancel-new-day-log-btn').addEventListener('click', () => {
+    document.getElementById('new-day-log-form').classList.add('hidden');
+  });
+
+  document.getElementById('save-new-day-log-btn').addEventListener('click', async () => {
+    const text = document.getElementById('new-day-log-textarea').value.trim();
+    const labelVal = document.getElementById('new-day-log-label').value.trim() || 'General';
+    if (!text) return;
+    logEntries.push({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       text,
-      createdAt: Date.now()
-    }));
-
-  person.name = name;
-  person.type = pType;
-  person.reminderEnabled = reminderEnabled;
-  person.reminderDays = reminderDays;
-  if (personEditDraft && personEditDraft.photo !== undefined) {
-    person.photo = personEditDraft.photo;
-  }
-  person.phones = phones;
-  person.emails = emails;
-  person.relationships = relationships;
-  person.notesList = notesList;
-  person.notes = notesList.map(n => n.text).join('\n');
-
-  await saveItem('people', person);
-  await syncBidirectionalRelationships(person, previousRelationships);
-  await syncPersonReminder(person);
-  const [updatedPeople, updatedReminders] = await Promise.all([getAll('people'), getAll('reminders')]);
-
-  isPersonDetailEditing = false;
-  personEditDraft = null;
-  renderPeople();
-  renderReminders();
-  renderHome();
-  showPersonDetails(person, updatedPeople, tasks, events, updatedReminders);
-}
-
-function openPersonAddNoteInput() {
-  const box = document.getElementById('person-add-note-box');
-  if (!box) return;
-  box.classList.remove('hidden');
-  document.getElementById('person-new-note-text')?.focus();
-}
-
-async function savePersonAdditionalNote(personId) {
-  const textarea = document.getElementById('person-new-note-text');
-  const noteText = textarea ? textarea.value.trim() : '';
-  if (!noteText) return;
-
-  const [people, tasks, events, reminders] = await Promise.all([
-    getAll('people'), getAll('tasks'), getAll('events'), getAll('reminders')
-  ]);
-  const person = people.find(p => p.id == personId);
-  if (!person) return;
-
-  const updatedList = normalizePersonNotes(person);
-  updatedList.push({
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    text: noteText,
-    createdAt: Date.now()
-  });
-
-  person.notesList = updatedList;
-  person.notes = updatedList.map(n => n.text).join('\n');
-  await saveItem('people', person);
-  renderPeople();
-  showPersonDetails(person, people, tasks, events, reminders);
-}
-
-async function openLinkedPerson(targetId) {
-  const [people, tasks, events, reminders] = await Promise.all([
-    getAll('people'), getAll('tasks'), getAll('events'), getAll('reminders')
-  ]);
-  const person = people.find(p => p.id == targetId);
-  isPersonDetailEditing = false;
-  personEditDraft = null;
-  if (person) showPersonDetails(person, people, tasks, events, reminders);
-}
-
-async function deletePersonFromDetails(id) {
-  if (confirm('Delete this person?')) {
-    const [reminders, allPeople] = await Promise.all([getAll('reminders'), getAll('people')]);
-    const linkedRem = reminders.find(r => String(r.linkedPersonId) === String(id));
-    if (linkedRem) {
-      await deleteItem('reminders', linkedRem.id);
-    }
-    const deletedIdStr = String(id);
-    for (const other of allPeople) {
-      if (String(other.id) !== deletedIdStr && Array.isArray(other.relationships)) {
-        const filtered = other.relationships.filter(r => String(r.targetId) !== deletedIdStr);
-        if (filtered.length !== other.relationships.length) {
-          other.relationships = filtered;
-          await saveItem('people', other);
-        }
-      }
-    }
-    await deleteItem('people', id);
-    isPersonDetailEditing = false;
-    personEditDraft = null;
-    document.getElementById('person-details-modal').classList.add('hidden');
+      label: labelVal,
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    });
+    await putDayLogRecord({ date: dateStr, secDateKey: secKey, entries: logEntries });
+    await syncTaggedPeopleNotesFromLog(dateStr, text);
     renderPeople();
-    renderReminders();
-    renderHome();
-  }
-}
-
-// --- LONG PRESS & EDIT / DELETE / HIDE / SORT ---
-function addLongPressHandler(element, callback) {
-  let timer;
-  element.addEventListener('touchstart', (e) => {
-    timer = setTimeout(() => {
-      e.preventDefault();
-      callback();
-    }, 600);
-  });
-  element.addEventListener('touchend', () => clearTimeout(timer));
-  element.addEventListener('touchmove', () => clearTimeout(timer));
-  element.addEventListener('contextmenu', (e) => {
-    e.preventDefault();
-    callback();
-  });
-}
-
-function openActionModal(storeName, item) {
-  selectedLongPressItem = { storeName, item };
-  const titleMap = {
-    people: 'Manage People',
-    tasks: 'Manage Task',
-    events: 'Manage Event',
-    reminders: 'Manage Reminder',
-    dayLogs: 'Manage Log Entry',
-    aspectHeader: `Aspect: ${item.aspectName}`
-  };
-  document.getElementById('action-modal-title').textContent =
-    titleMap[storeName] || `Manage ${storeName.slice(0, -1)}`;
-
-  const isAspect = storeName === 'aspectHeader';
-  const isSortCapable = storeName === 'tasks' || storeName === 'reminders' || isAspect;
-
-  document.getElementById('action-create-event-btn')?.classList.toggle('hidden', storeName !== 'people');
-  document.getElementById('action-hide-aspect-btn')?.classList.toggle('hidden', !isAspect);
-  document.getElementById('action-sort-mode-btn')?.classList.toggle('hidden', !isSortCapable);
-  document.getElementById('action-edit-btn')?.classList.toggle('hidden', isAspect);
-  document.getElementById('action-duplicate-btn')?.classList.toggle('hidden', storeName !== 'reminders');
-  document.getElementById('action-delete-btn')?.classList.toggle('hidden', isAspect);
-  document.getElementById('action-modal').classList.remove('hidden');
-}
-
-async function handleLongPressHideAspect() {
-  if (!selectedLongPressItem || selectedLongPressItem.storeName !== 'aspectHeader') return;
-  const { aspectName } = selectedLongPressItem.item;
-  document.getElementById('action-modal').classList.add('hidden');
-  selectedLongPressItem = null;
-  await hideAspect(aspectName);
-}
-
-function handleLongPressSortMode() {
-  if (!selectedLongPressItem) return;
-  const { storeName } = selectedLongPressItem;
-  document.getElementById('action-modal').classList.add('hidden');
-  selectedLongPressItem = null;
-  if (storeName === 'tasks') {
-    isTaskReorderMode = !isTaskReorderMode;
-    renderTasks();
-  } else if (storeName === 'reminders' || storeName === 'aspectHeader') {
-    isReminderReorderMode = !isReminderReorderMode;
-    renderReminders();
-  }
-}
-
-function handleLongPressCreateEvent() {
-  if (!selectedLongPressItem || selectedLongPressItem.storeName !== 'people') return;
-  const person = selectedLongPressItem.item;
-  document.getElementById('action-modal').classList.add('hidden');
-  selectedLongPressItem = null;
-
-  resetEventForm();
-  if (person && person.name) {
-    selectedEventPersons = [person.name];
-    renderEventPersonTags();
-  }
-  document.getElementById('event-modal')?.classList.remove('hidden');
-}
-
-async function handleLongPressDuplicate() {
-  if (!selectedLongPressItem) return;
-  const { storeName, item } = selectedLongPressItem;
-  document.getElementById('action-modal').classList.add('hidden');
-  selectedLongPressItem = null;
-  if (storeName === 'reminders') await duplicateReminderItem(item);
-}
-
-async function handleLongPressDelete() {
-  if (!selectedLongPressItem) return;
-  const { storeName, item } = selectedLongPressItem;
-
-  if (storeName === 'dayLogs') {
-    const existing = await getDayLog(item.date);
-    const entries = normalizeDayLogEntries(existing).filter(entry => entry.id !== item.id);
-    const secDateKey = getSecondaryCalendarKey(parseLocalDate(item.date));
-    await putDayLogRecord({ date: item.date, secDateKey, entries });
-    if (document.getElementById('day-log-entries-list')) {
-      renderDayLogEntriesList(item.date, entries);
-    }
-    document.getElementById('action-modal').classList.add('hidden');
-    selectedLongPressItem = null;
     renderJournal();
-    return;
-  }
-
-  if (storeName === 'people') {
-    const [reminders, allPeople] = await Promise.all([getAll('reminders'), getAll('people')]);
-    const linkedRem = reminders.find(r => String(r.linkedPersonId) === String(item.id));
-    if (linkedRem) {
-      await deleteItem('reminders', linkedRem.id);
-    }
-    const deletedIdStr = String(item.id);
-    for (const other of allPeople) {
-      if (String(other.id) !== deletedIdStr && Array.isArray(other.relationships)) {
-        const filtered = other.relationships.filter(r => String(r.targetId) !== deletedIdStr);
-        if (filtered.length !== other.relationships.length) {
-          other.relationships = filtered;
-          await saveItem('people', other);
-        }
-      }
-    }
-  }
-
-  await deleteItem(storeName, item.id);
-  document.getElementById('action-modal').classList.add('hidden');
-  selectedLongPressItem = null;
-  renderAll();
-}
-
-function handleLongPressEdit() {
-  if (!selectedLongPressItem) return;
-  const { storeName, item } = selectedLongPressItem;
-  document.getElementById('action-modal').classList.add('hidden');
-
-  if (storeName === 'dayLogs') {
-    if (activeTab === 'journal') {
-      journalSelectedDateStr = item.date;
-      renderJournal().then(() => {
-        const cards = document.querySelectorAll('#journal-timeline-container .journal-entry-card');
-        for (const c of cards) {
-          if (c.textContent && c.textContent.includes(item.text)) {
-            openInlineJournalEntryEditor(c, item);
-            break;
-          }
-        }
-      });
-      return;
-    }
-    openNewDayLogInput(item.text, item.id, item.date, item.label || '');
-    return;
-  }
-
-  editItem(storeName, item);
-}
-
-async function editItem(storeName, item) {
-  if (storeName === 'tasks') {
-    document.getElementById('task-modal-heading').textContent = 'Edit Task';
-    document.getElementById('task-id').value = item.id;
-    document.getElementById('task-title').value = item.title;
-    document.getElementById('task-assigned').value = item.assigned || '';
-    const assignedPerson = (window.cachedPeople || []).find(p => p.id == item.assigned);
-    document.getElementById('task-assigned-search').value = assignedPerson ? assignedPerson.name : '';
-    const proj = item.project || 'Default Tasks';
-    if (!customProjects.includes(proj)) customProjects.push(proj);
-    setDropdownValue('task-project-search', 'task-project', proj);
-    const subType = item.subType || 'General';
-    if (!customTaskSubTypes.includes(subType)) customTaskSubTypes.push(subType);
-    setDropdownValue('task-subtype-search', 'task-subtype', subType);
-    document.getElementById('task-modal')?.classList.remove('hidden');
-  } else if (storeName === 'events') {
-    document.getElementById('event-modal-heading').textContent = 'Edit Event';
-    document.getElementById('event-id').value = item.id;
-    const evType = item.type || 'Birthday';
-    if (!customEventTypes.includes(evType)) customEventTypes.push(evType);
-    setDropdownValue('event-type-search', 'event-type', evType);
-    document.getElementById('event-date').value = item.date;
-    selectedEventPersons = Array.isArray(item.persons) ? [...item.persons] : [];
-    renderEventPersonTags();
-    document.getElementById('event-modal')?.classList.remove('hidden');
-  } else if (storeName === 'reminders') {
-    document.getElementById('reminder-modal-heading').textContent = 'Edit Reminder';
-    document.getElementById('reminder-id').value = item.id;
-    document.getElementById('reminder-title').value = item.title;
-    document.getElementById('reminder-start-date').value = item.startDate || '';
-    if (document.getElementById('reminder-end-date')) {
-      document.getElementById('reminder-end-date').value = item.endDate || DEFAULT_REMINDER_END_DATE;
-    }
-
-    setReminderModeToggle(getReminderMode(item));
-
-    const repeatsVal = item.repeats !== undefined ? Boolean(item.repeats) : true;
-    const repeatsToggle = document.getElementById('reminder-repeats-toggle');
-    if (repeatsToggle) {
-      repeatsToggle.checked = repeatsVal;
-      document.getElementById('reminder-repeat-options')?.classList.toggle('hidden', !repeatsVal);
-    }
-
-    const isDays = item.repeatMode === 'intervalDays' || item.repeatMode === 'days';
-    const isMonthly = item.repeatMode === 'monthly';
-    const modeKey = isDays ? 'days' : (isMonthly ? 'monthly' : 'weekly');
-    setReminderRepeatMode(modeKey);
-
-    const intervalVal = isDays
-      ? (item.intervalDays || item.repeatInterval || 1)
-      : (isMonthly
-          ? (item.monthsInterval || item.repeatInterval || 1)
-          : (item.weeksInterval || item.repeatInterval || 1));
-    if (document.getElementById('reminder-repeat-interval')) {
-      document.getElementById('reminder-repeat-interval').value = intervalVal;
-    }
-
-    const startObj = parseLocalDate(item.startDate) || getTodayLocal();
-    const dayOfMonthVal = item.monthlyDayOfMonth || startObj.getDate();
-    populateMonthlyDayDropdown(dayOfMonthVal);
-
-    if (item.monthlyPattern === 'nthWeekday') {
-      const nthRadio = document.getElementById('monthly-pattern-nth');
-      if (nthRadio) nthRadio.checked = true;
-    } else {
-      const dayRadio = document.getElementById('monthly-pattern-day');
-      if (dayRadio) dayRadio.checked = true;
-    }
-    if (document.getElementById('monthly-week-num-select')) {
-      document.getElementById('monthly-week-num-select').value = String(item.monthlyWeekNum || Math.min(4, Math.ceil(startObj.getDate() / 7)));
-    }
-    if (document.getElementById('monthly-weekday-select')) {
-      document.getElementById('monthly-weekday-select').value = String(item.monthlyWeekday !== undefined ? item.monthlyWeekday : startObj.getDay());
-    }
-
-    const aspectVal = item.aspect || 'Daily';
-    if (!customAspects.includes(aspectVal)) customAspects.push(aspectVal);
-    setDropdownValue('reminder-aspect-search', 'reminder-aspect', aspectVal);
-    document.querySelectorAll('.day-chip').forEach(chip => {
-      chip.classList.toggle('selected', Array.isArray(item.days) && item.days.includes(parseInt(chip.dataset.day, 10)));
-    });
-    document.getElementById('reminder-modal')?.classList.remove('hidden');
-  } else if (storeName === 'people') {
-    const [people, tasks, events, reminders] = await Promise.all([
-      getAll('people'), getAll('tasks'), getAll('events'), getAll('reminders')
-    ]);
-    const freshPerson = people.find(p => p.id == item.id) || item;
-    isPersonDetailEditing = true;
-    personEditDraft = {
-      name: freshPerson.name || '',
-      type: freshPerson.type || 'General',
-      photo: freshPerson.photo || null,
-      reminderEnabled: Boolean(freshPerson.reminderEnabled),
-      reminderDays: freshPerson.reminderDays || 30,
-      phones: Array.isArray(freshPerson.phones) ? [...freshPerson.phones] : [],
-      emails: Array.isArray(freshPerson.emails) ? [...freshPerson.emails] : [],
-      relationships: Array.isArray(freshPerson.relationships) ? freshPerson.relationships.map(r => ({ ...r })) : [],
-      notesList: normalizePersonNotes(freshPerson)
-    };
-    showPersonDetails(freshPerson, people, tasks, events, reminders);
-  }
-}
-
-// --- SEARCHABLE PEOPLE DROPDOWNS ---
-function setupTaskPersonSearch() {
-  const searchInput = document.getElementById('task-assigned-search');
-  const hiddenInput = document.getElementById('task-assigned');
-  const resultsDiv = document.getElementById('task-assigned-results');
-  if (!searchInput || !hiddenInput || !resultsDiv) return;
-
-  searchInput.addEventListener('input', () => {
-    const query = searchInput.value.toLowerCase().trim();
-    const people = window.cachedPeople || [];
-    if (!query) {
-      hiddenInput.value = '';
-      resultsDiv.classList.add('hidden');
-      return;
-    }
-    const filtered = people.filter(p => p.name.toLowerCase().includes(query) || (p.code && p.code.toLowerCase().includes(query)));
-    resultsDiv.innerHTML = filtered.length === 0
-      ? '<div class="search-result-item text-muted">No matching person</div>'
-      : filtered.map(p => `<div class="search-result-item" data-id="${p.id}" data-name="${escapeHtml(p.name)}">${escapeHtml(p.name)} (${escapeHtml(p.code)})</div>`).join('');
-
-    resultsDiv.querySelectorAll('.search-result-item[data-id]').forEach(el => {
-      el.addEventListener('click', () => {
-        hiddenInput.value = el.dataset.id;
-        searchInput.value = el.dataset.name;
-        resultsDiv.classList.add('hidden');
-      });
-    });
-    resultsDiv.classList.remove('hidden');
+    await showDayDetails(dayName, dateStr, null, null, null, resolvedDateObj);
   });
 
-  document.addEventListener('click', (e) => {
-    if (!e.target.closest('#task-assigned-search') && !e.target.closest('#task-assigned-results')) {
-      resultsDiv.classList.add('hidden');
-    }
-  });
+  document.getElementById('day-details-modal').classList.remove('hidden');
 }
 
-function setupEventPersonSearch() {
-  const searchInput = document.getElementById('event-person-search');
-  const resultsDiv = document.getElementById('event-person-results');
-  if (!searchInput || !resultsDiv) return;
-
-  searchInput.addEventListener('input', () => {
-    const query = searchInput.value.toLowerCase().trim();
-    const people = window.cachedPeople || [];
-    if (!query) {
-      resultsDiv.classList.add('hidden');
-      return;
-    }
-    const filtered = people.filter(p =>
-      !selectedEventPersons.includes(p.name) &&
-      (p.name.toLowerCase().includes(query) || (p.code && p.code.toLowerCase().includes(query)))
-    );
-    resultsDiv.innerHTML = filtered.length === 0
-      ? '<div class="search-result-item text-muted">No matching person</div>'
-      : filtered.map(p => `<div class="search-result-item" data-name="${escapeHtml(p.name)}">${escapeHtml(p.name)} (${escapeHtml(p.code)})</div>`).join('');
-
-    resultsDiv.querySelectorAll('.search-result-item[data-name]').forEach(el => {
-      el.addEventListener('click', () => {
-        const personName = el.dataset.name;
-        if (!selectedEventPersons.includes(personName)) {
-          selectedEventPersons.push(personName);
-          renderEventPersonTags();
-        }
-        searchInput.value = '';
-        resultsDiv.classList.add('hidden');
-      });
-    });
-    resultsDiv.classList.remove('hidden');
-  });
-
-  document.addEventListener('click', (e) => {
-    if (!e.target.closest('.searchable-multi-select')) {
-      resultsDiv.classList.add('hidden');
-    }
-  });
-}
-
-function renderEventPersonTags() {
-  const container = document.getElementById('event-selected-tags');
-  if (!container) return;
-  container.innerHTML = selectedEventPersons.map(name => `
-    <span class="tag-chip">${escapeHtml(name)} <span class="remove-tag" onclick="removeEventPersonTag('${escapeJsArg(name)}')">&times;</span></span>
-  `).join('');
-}
-
-function removeEventPersonTag(name) {
-  selectedEventPersons = selectedEventPersons.filter(n => n !== name);
-  renderEventPersonTags();
-}
-
-// --- DAY DETAILS MODAL & SWIPE-TO-CLOSE ---
 function setupSwipeToCloseModal(modalId) {
   const modal = document.getElementById(modalId);
   if (!modal) return;
@@ -4675,619 +3721,193 @@ function setupSwipeToCloseModal(modalId) {
   let isDragging = false;
 
   content.addEventListener('touchstart', (e) => {
-    if (content.scrollTop <= 0 && e.touches.length === 1) {
-      startY = e.touches[0].clientY;
-      currentY = startY;
-      isDragging = true;
-      content.classList.add('dragging');
-    }
+    if (content.scrollTop > 0) return;
+    startY = e.touches[0].clientY;
+    currentY = startY;
+    isDragging = true;
+    content.classList.add('dragging');
   }, { passive: true });
 
   content.addEventListener('touchmove', (e) => {
     if (!isDragging) return;
     currentY = e.touches[0].clientY;
     const deltaY = currentY - startY;
-    if (deltaY > 0 && content.scrollTop <= 0) {
+    if (deltaY > 0) {
       content.style.transform = `translateY(${deltaY}px)`;
-      content.style.opacity = `${Math.max(0.35, 1 - deltaY / 320)}`;
+      content.style.opacity = `${Math.max(0.45, 1 - deltaY / 380)}`;
     }
   }, { passive: true });
 
-  content.addEventListener('touchend', () => {
+  const endDrag = () => {
     if (!isDragging) return;
     isDragging = false;
     content.classList.remove('dragging');
     const deltaY = currentY - startY;
-    if (deltaY > 110) {
-      modal.classList.add('hidden');
-    }
-    content.style.transform = '';
-    content.style.opacity = '';
-  });
-}
 
-async function stepDayDetailsModal(deltaDays) {
-  const baseDate = activeDayModalDateStr ? parseLocalDate(activeDayModalDateStr) : getTodayLocal();
-  const nextDate = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + deltaDays);
-  const nextDateStr = toIsoDateStr(nextDate);
-  const dayName = getDayNameFromDate(nextDate);
-  await showDayDetails(dayName, nextDateStr, null, null, null, nextDate);
-}
-
-async function showDayDetails(dayName, dateStr, tasks, events, reminders, dateObj) {
-  activeDayModalDateStr = dateStr;
-  editingLogContext = null;
-  const localDate = dateObj ? parseLocalDate(dateObj) : parseLocalDate(dateStr);
-  const regKey = getRegularCalendarKey(localDate);
-  const secKey = getSecondaryCalendarKey(localDate);
-
-  const [allTasks, allEvents, allReminders] = await Promise.all([
-    tasks ? Promise.resolve(tasks) : getAll('tasks'),
-    events ? Promise.resolve(events) : getAll('events'),
-    reminders ? Promise.resolve(reminders) : getAll('reminders')
-  ]);
-
-  // Requirement 6: Show tasks completed on this specific day under the day in day view
-  const dayCompletedTasks = allTasks.filter(t => isTaskCompletedOnDate(t, dateStr));
-  // Requirement 1: Show events (including completed events on their day)
-  const dayEvents = allEvents.filter(ev => isEventOnDate(ev, localDate));
-
-  // Requirement 5: In day view in home tab for reminders, for any day the instance deadline is there
-  // ONLY show on that day and let me mark complete
-  const dayReminderEntries = [];
-  allReminders.forEach(r => {
-    const mode = getReminderMode(r);
-    const occs = getReminderOccurrencesOnDate(r, localDate);
-    occs.forEach(occ => {
-      dayReminderEntries.push({ reminder: r, occ, mode });
-    });
-  });
-
-  document.getElementById('day-modal-date-left').textContent = regKey;
-  document.getElementById('day-modal-day-center').textContent = dayName;
-  document.getElementById('day-modal-sec-right').textContent = secKey;
-
-  const dayToggle = document.getElementById('day-view-reminders-toggle');
-  if (dayToggle) dayToggle.checked = dayViewShowReminders;
-  const modeLbl = document.getElementById('day-view-mode-label');
-  if (modeLbl) modeLbl.textContent = dayViewShowReminders ? 'Reminders' : 'Tasks & Events';
-
-  const body = document.getElementById('day-modal-body');
-  body.innerHTML = '';
-
-  const topEditContainer = document.createElement('div');
-  topEditContainer.id = 'day-log-top-edit-container';
-  body.appendChild(topEditContainer);
-
-  if (dayViewShowReminders) {
-    const remSection = document.createElement('div');
-    const h4 = document.createElement('h4');
-    h4.textContent = 'Reminders Due on This Day';
-    h4.style.marginBottom = '8px';
-    remSection.appendChild(h4);
-
-    if (!dayReminderEntries.length) {
-      const p = document.createElement('p');
-      p.className = 'text-muted';
-      p.textContent = 'No reminders due on this day.';
-      remSection.appendChild(p);
+    if (deltaY > 95) {
+      content.style.transform = 'translateY(100%)';
+      content.style.opacity = '0';
+      setTimeout(() => {
+        modal.classList.add('hidden');
+        content.style.transform = '';
+        content.style.opacity = '';
+      }, 180);
     } else {
-      const list = document.createElement('div');
-      list.style.display = 'flex';
-      list.style.flexDirection = 'column';
-      list.style.gap = '6px';
-
-      dayReminderEntries.forEach(entry => {
-        const r = entry.reminder;
-        const occ = entry.occ;
-        const rMode = entry.mode;
-        const row = document.createElement('div');
-        row.className = `occurrence-item ${occ.completed ? 'completed' : ''}`;
-
-        const left = document.createElement('label');
-        left.className = 'occurrence-left';
-
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.checked = Boolean(occ.completed);
-        cb.addEventListener('change', () => toggleReminderOccurrenceCompletion(r.id, occ.date));
-
-        const span = document.createElement('span');
-        span.className = 'occurrence-label';
-        const badgeHtml = rMode === 'routine'
-          ? '<span class="routine-badge">Routine</span>'
-          : (rMode === 'alert' ? '<span class="alert-badge">Alert</span>' : '');
-        span.innerHTML = `${escapeHtml(r.title)} (${escapeHtml(r.aspect || 'Daily')}) ${badgeHtml}`;
-
-        left.appendChild(cb);
-        left.appendChild(span);
-        row.appendChild(left);
-        list.appendChild(row);
-      });
-
-      remSection.appendChild(list);
+      content.style.transform = '';
+      content.style.opacity = '';
     }
-    body.appendChild(remSection);
-  } else {
-    const teSection = document.createElement('div');
-
-    // Completed Tasks on this day
-    const h4Tasks = document.createElement('h4');
-    h4Tasks.textContent = 'Completed Tasks';
-    h4Tasks.style.marginBottom = '8px';
-    teSection.appendChild(h4Tasks);
-
-    if (!dayCompletedTasks.length) {
-      const p = document.createElement('p');
-      p.className = 'text-muted';
-      p.textContent = 'No tasks completed on this day.';
-      teSection.appendChild(p);
-    } else {
-      dayCompletedTasks.forEach(t => {
-        const tDiv = document.createElement('div');
-        tDiv.className = 'day-task-clickable completed';
-        tDiv.textContent = `✓ ${t.title} [${t.subType || 'General'}]`;
-        tDiv.title = 'Tap to mark incomplete';
-        tDiv.addEventListener('click', async () => {
-          await toggleTaskCompletionState(t.id, dateStr);
-        });
-        teSection.appendChild(tDiv);
-      });
-    }
-
-    // Events on this day (including completed events shown in day view)
-    const h4Events = document.createElement('h4');
-    h4Events.textContent = 'Events';
-    h4Events.style.marginTop = '12px';
-    h4Events.style.marginBottom = '8px';
-    teSection.appendChild(h4Events);
-
-    if (!dayEvents.length) {
-      const p = document.createElement('p');
-      p.className = 'text-muted';
-      p.textContent = 'None';
-      teSection.appendChild(p);
-    } else {
-      dayEvents.forEach(ev => {
-        const isDone = isEventCompletedForDate(ev, localDate);
-        const evRow = document.createElement('div');
-        evRow.className = `occurrence-item ${isDone ? 'completed' : ''}`;
-        evRow.style.marginBottom = '6px';
-        evRow.innerHTML = `
-          <label class="occurrence-left">
-            <input type="checkbox" ${isDone ? 'checked' : ''}>
-            <span class="occurrence-label">${escapeHtml(ev.type)}: ${escapeHtml(ev.persons ? ev.persons.join(', ') : '')}</span>
-          </label>
-        `;
-        evRow.querySelector('input')?.addEventListener('change', () => {
-          toggleEventCompletion(ev.id, dateStr);
-        });
-        teSection.appendChild(evRow);
-      });
-    }
-
-    body.appendChild(teSection);
-  }
-
-  const logRecord = await getDayLog(dateStr);
-  const logEntries = normalizeDayLogEntries(logRecord);
-  const logSection = document.createElement('div');
-  logSection.className = 'day-log-box';
-  logSection.innerHTML = `
-    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-      <h4>Day Log</h4>
-      <button type="button" class="btn-sm" id="add-day-log-btn">+ Log</button>
-    </div>
-    <div id="day-log-entries-list"></div>
-    <div id="day-log-editor-container"></div>
-  `;
-  body.appendChild(logSection);
-
-  renderDayLogEntriesList(dateStr, logEntries);
-
-  document.getElementById('add-day-log-btn').addEventListener('click', () => {
-    openNewDayLogInput('', null, dateStr, '');
-  });
-
-  document.getElementById('day-details-modal').classList.remove('hidden');
-}
-
-// --- DAY LOGS & @MENTION PEOPLE SYNC ---
-function getDayLog(dateStr) {
-  return new Promise((resolve) => {
-    if (!db || !db.objectStoreNames.contains('dayLogs')) return resolve(null);
-    const tx = db.transaction('dayLogs', 'readonly');
-    const req = tx.objectStore('dayLogs').get(dateStr);
-    req.onsuccess = () => resolve(req.result || null);
-  });
-}
-
-function putDayLogRecord(record) {
-  return new Promise((resolve) => {
-    if (!db || !db.objectStoreNames.contains('dayLogs')) return resolve();
-    const tx = db.transaction('dayLogs', 'readwrite');
-    const req = tx.objectStore('dayLogs').put(record);
-    req.onsuccess = () => resolve();
-  });
-}
-
-function normalizeDayLogEntries(record) {
-  if (!record) return [];
-  if (Array.isArray(record.entries)) {
-    return record.entries.map(e => ({
-      id: e.id || `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      text: e.text || '',
-      label: e.label || 'General',
-      createdAt: e.createdAt || record.updatedAt || Date.now(),
-      updatedAt: e.updatedAt || record.updatedAt || Date.now()
-    }));
-  }
-  if (record.text && record.text.trim()) {
-    return [{
-      id: 'legacy-entry-1',
-      text: record.text.trim(),
-      label: record.label || 'General',
-      createdAt: record.updatedAt || Date.now(),
-      updatedAt: record.updatedAt || Date.now()
-    }];
-  }
-  return [];
-}
-
-function escapeRegExp(str) {
-  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function extractMentionedPeopleFromText(text, peopleList) {
-  if (!text || !Array.isArray(peopleList) || !peopleList.length) return [];
-  const lower = text.toLowerCase();
-  const matched = [];
-  const seen = new Set();
-
-  const sortedPeople = [...peopleList]
-    .filter(p => p && p.name && p.name.trim())
-    .sort((a, b) => b.name.trim().length - a.name.trim().length);
-
-  for (const p of sortedPeople) {
-    const cleanName = p.name.trim();
-    const needle = `@${cleanName.toLowerCase()}`;
-    if (lower.includes(needle) && !seen.has(p.id)) {
-      seen.add(p.id);
-      matched.push(p);
-    }
-  }
-  return matched;
-}
-
-function formatLogTextWithMentionsHtml(text, peopleList) {
-  const raw = String(text || '');
-  const people = Array.isArray(peopleList) ? peopleList : [];
-  if (!people.length || !raw.includes('@')) return escapeHtml(raw);
-
-  const sortedPeople = [...people]
-    .filter(p => p && p.name && p.name.trim())
-    .sort((a, b) => b.name.trim().length - a.name.trim().length);
-
-  const patterns = sortedPeople.map(p => `@${escapeRegExp(p.name.trim())}`);
-  if (!patterns.length) return escapeHtml(raw);
-
-  const regex = new RegExp(`(${patterns.join('|')})`, 'gi');
-  const parts = raw.split(regex);
-  return parts.map((part, idx) => {
-    if (idx % 2 === 1 && part.startsWith('@')) {
-      return `<span class="mention-tag-pill">${escapeHtml(part)}</span>`;
-    }
-    return escapeHtml(part);
-  }).join('');
-}
-
-function attachAtMentionAutocomplete(textareaEl, dropdownEl) {
-  if (!textareaEl || !dropdownEl || textareaEl.dataset.mentionBound === '1') return;
-  textareaEl.dataset.mentionBound = '1';
-
-  const closeDropdown = () => dropdownEl.classList.add('hidden');
-
-  const updateDropdown = async () => {
-    const pos = textareaEl.selectionStart || 0;
-    const beforeCursor = textareaEl.value.slice(0, pos);
-    const atIndex = beforeCursor.lastIndexOf('@');
-    if (atIndex === -1) {
-      closeDropdown();
-      return;
-    }
-    if (atIndex > 0 && !/\s/.test(beforeCursor[atIndex - 1])) {
-      closeDropdown();
-      return;
-    }
-    const query = beforeCursor.slice(atIndex + 1);
-    if (query.includes('\n') || query.length > 40) {
-      closeDropdown();
-      return;
-    }
-
-    const people = window.cachedPeople || await getAll('people');
-    window.cachedPeople = people;
-    const qLower = query.toLowerCase();
-    const matches = people.filter(p =>
-      (p.name || '').toLowerCase().includes(qLower) ||
-      (p.code || '').toLowerCase().includes(qLower)
-    );
-
-    if (!matches.length) {
-      closeDropdown();
-      return;
-    }
-
-    dropdownEl.innerHTML = matches.map(p => `
-      <div class="mention-item" data-person-name="${escapeHtml(p.name)}">
-        <span><strong>@${escapeHtml(p.name)}</strong></span>
-        <span class="text-muted" style="font-size:11px;">${escapeHtml(p.code || '')}</span>
-      </div>
-    `).join('');
-
-    dropdownEl.querySelectorAll('.mention-item').forEach(item => {
-      item.addEventListener('mousedown', (ev) => {
-        ev.preventDefault();
-        const name = item.dataset.personName;
-        const afterCursor = textareaEl.value.slice(pos);
-        const prefix = textareaEl.value.slice(0, atIndex);
-        const inserted = `@${name} `;
-        textareaEl.value = prefix + inserted + afterCursor;
-        const newPos = (prefix + inserted).length;
-        textareaEl.focus();
-        textareaEl.setSelectionRange(newPos, newPos);
-        closeDropdown();
-      });
-    });
-
-    dropdownEl.classList.remove('hidden');
   };
 
-  textareaEl.addEventListener('input', updateDropdown);
-  textareaEl.addEventListener('click', updateDropdown);
-  textareaEl.addEventListener('blur', () => {
-    setTimeout(closeDropdown, 160);
-  });
-}
-
-async function syncTaggedPeopleNotesFromLog(dateStr, text) {
-  const people = await getAll('people');
-  window.cachedPeople = people;
-  const mentioned = extractMentionedPeopleFromText(text, people);
-  if (!mentioned.length) return;
-
-  const formattedNote = `[${dateStr}] ${text.trim()}`;
-  for (const person of mentioned) {
-    const notesList = normalizePersonNotes(person);
-    const alreadyExists = notesList.some(n => n.text.trim() === formattedNote);
-    if (!alreadyExists) {
-      notesList.push({
-        id: `log-${dateStr}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-        text: formattedNote,
-        createdAt: Date.now()
-      });
-      person.notesList = notesList;
-      person.notes = notesList.map(n => n.text).join('\n');
-      await saveItem('people', person);
-    }
-  }
-}
-
-function renderDayLogEntriesList(dateStr, entries) {
-  const listEl = document.getElementById('day-log-entries-list');
-  if (!listEl) return;
-  listEl.innerHTML = '';
-
-  if (!entries.length) {
-    listEl.innerHTML = '<p class="text-muted" style="font-size:13px;">No logs recorded for this day.</p>';
-    return;
-  }
-
-  const people = window.cachedPeople || [];
-
-  entries.forEach(entry => {
-    const row = document.createElement('div');
-    row.className = 'day-log-entry';
-    const timeLabel = new Date(entry.updatedAt || entry.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const formattedHtml = formatLogTextWithMentionsHtml(entry.text, people);
-    row.innerHTML = `
-      <div class="day-log-entry-header">
-        <span class="journal-label-badge">${escapeHtml(entry.label || 'General')}</span>
-        <span class="text-muted" style="font-size:11px;">${timeLabel}</span>
-      </div>
-      <div style="white-space:pre-wrap; user-select:text;">${formattedHtml}</div>
-    `;
-    addLongPressHandler(row, () => openActionModal('dayLogs', {
-      id: entry.id,
-      date: dateStr,
-      text: entry.text,
-      label: entry.label || 'General'
-    }));
-    listEl.appendChild(row);
-  });
-}
-
-function openNewDayLogInput(initialText = '', entryId = null, targetDateStr = null, initialLabel = '') {
-  const dateStr = targetDateStr || activeDayModalDateStr || toIsoDateStr(getTodayLocal());
-  const topContainer = document.getElementById('day-log-top-edit-container');
-  const bottomContainer = document.getElementById('day-log-editor-container');
-
-  if (entryId && topContainer) {
-    if (bottomContainer) bottomContainer.innerHTML = '';
-    const people = window.cachedPeople || [];
-    const lockedPeople = extractMentionedPeopleFromText(initialText, people);
-    const lockedMentionsHtml = lockedPeople.length
-      ? `<div class="journal-locked-mentions-bar">
-           <span>Tagged (locked):</span>
-           ${lockedPeople.map(p => `<span class="mention-tag-pill">@${escapeHtml(p.name)}</span>`).join('')}
-         </div>`
-      : '';
-
-    topContainer.innerHTML = `
-      <div class="day-log-top-edit-box">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-          <strong style="font-size:13px;">Edit Day Log</strong>
-          <span class="badge-mint">Editing</span>
-        </div>
-        <input type="text" id="day-log-label-input" value="${escapeHtml(initialLabel)}" placeholder="Label (e.g., General, Health, Work)..." style="margin-bottom:6px;">
-        ${lockedMentionsHtml}
-        <div class="mention-textarea-wrap" style="margin-top:6px;">
-          <textarea id="day-log-textarea" class="day-log-textarea" placeholder="Write log for this day... (type @ to tag someone)">${escapeHtml(initialText)}</textarea>
-          <div id="day-log-mention-dropdown" class="mention-dropdown hidden"></div>
-        </div>
-        <div class="day-log-actions">
-          <button type="button" class="btn btn-mint btn-sm" id="save-day-log-btn">Save Changes</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="cancel-day-log-btn">Cancel</button>
-        </div>
-      </div>
-    `;
-    const bodyEl = document.getElementById('day-details-modal')?.querySelector('.modal-content');
-    if (bodyEl) bodyEl.scrollTop = 0;
-  } else if (bottomContainer) {
-    if (topContainer) topContainer.innerHTML = '';
-    bottomContainer.innerHTML = `
-      <input type="text" id="day-log-label-input" value="${escapeHtml(initialLabel)}" placeholder="Label (e.g., General, Health, Work)..." style="margin-top:6px;">
-      <div class="mention-textarea-wrap">
-        <textarea id="day-log-textarea" class="day-log-textarea" placeholder="Write log for this day... (type @ to tag someone)">${escapeHtml(initialText)}</textarea>
-        <div id="day-log-mention-dropdown" class="mention-dropdown hidden"></div>
-      </div>
-      <div class="day-log-actions">
-        <button type="button" class="btn btn-mint btn-sm" id="save-day-log-btn">Save Log</button>
-        <button type="button" class="btn btn-secondary btn-sm" id="cancel-day-log-btn">Cancel</button>
-      </div>
-    `;
-  }
-
-  editingLogContext = { dateStr, entryId, originalText: initialText };
-  const ta = document.getElementById('day-log-textarea');
-  const dd = document.getElementById('day-log-mention-dropdown');
-  attachAtMentionAutocomplete(ta, dd);
-  if (ta) ta.focus();
-
-  document.getElementById('cancel-day-log-btn')?.addEventListener('click', () => {
-    if (topContainer) topContainer.innerHTML = '';
-    if (bottomContainer) bottomContainer.innerHTML = '';
-    editingLogContext = null;
-  });
-
-  document.getElementById('save-day-log-btn')?.addEventListener('click', async () => {
-    const labelVal = (document.getElementById('day-log-label-input')?.value || '').trim() || 'General';
-    let textVal = (document.getElementById('day-log-textarea')?.value || '').trim();
-    if (!textVal) return;
-
-    if (entryId) {
-      const people = window.cachedPeople || await getAll('people');
-      const originallyTagged = extractMentionedPeopleFromText(initialText, people);
-      for (const person of originallyTagged) {
-        const tagToken = `@${person.name.trim()}`;
-        if (!textVal.toLowerCase().includes(tagToken.toLowerCase())) {
-          textVal = `${textVal} ${tagToken}`.trim();
-        }
-      }
-    }
-
-    const existing = await getDayLog(dateStr);
-    const entries = normalizeDayLogEntries(existing);
-    if (entryId) {
-      const idx = entries.findIndex(e => e.id === entryId);
-      if (idx !== -1) {
-        entries[idx].text = textVal;
-        entries[idx].label = labelVal;
-        entries[idx].updatedAt = Date.now();
-      } else {
-        entries.push({ id: entryId, text: textVal, label: labelVal, createdAt: Date.now(), updatedAt: Date.now() });
-      }
-    } else {
-      entries.push({
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        text: textVal,
-        label: labelVal,
-        createdAt: Date.now(),
-        updatedAt: Date.now()
-      });
-    }
-
-    const secDateKey = getSecondaryCalendarKey(parseLocalDate(dateStr));
-    await putDayLogRecord({ date: dateStr, secDateKey, entries });
-    await syncTaggedPeopleNotesFromLog(dateStr, textVal);
-
-    if (topContainer) topContainer.innerHTML = '';
-    if (bottomContainer) bottomContainer.innerHTML = '';
-    editingLogContext = null;
-    renderDayLogEntriesList(dateStr, entries);
-    renderPeople();
-    renderJournal();
-  });
+  content.addEventListener('touchend', endDrag);
+  content.addEventListener('touchcancel', endDrag);
 }
 
 // --- JOURNAL TAB ---
-function openInlineJournalEntryEditor(cardEl, item) {
-  if (!cardEl || !item) return;
-  const people = window.cachedPeople || [];
-  const lockedPeople = extractMentionedPeopleFromText(item.text, people);
-  const lockedMentionsHtml = lockedPeople.length
-    ? `<div class="journal-locked-mentions-bar">
-         <span>Tagged (locked):</span>
-         ${lockedPeople.map(p => `<span class="mention-tag-pill">@${escapeHtml(p.name)}</span>`).join('')}
-       </div>`
-    : '';
+async function renderJournal() {
+  const container = document.getElementById('journal-timeline-container');
+  const labelChipsContainer = document.getElementById('journal-label-chips');
+  const weekStripContainer = document.getElementById('journal-week-strip');
+  const headingEl = document.getElementById('journal-selected-day-heading');
+  const datePickerEl = document.getElementById('journal-date-picker');
+  if (!container) return;
 
-  cardEl.innerHTML = `
-    <div class="journal-inline-edit-box">
-      <div style="display:flex; justify-content:space-between; align-items:center;">
-        <span class="journal-entry-date-chip">${escapeHtml(item.date)}</span>
-        <span class="badge-mint">Editing</span>
-      </div>
-      <input type="text" class="inline-j-label" value="${escapeHtml(item.label || 'General')}" placeholder="Label...">
-      ${lockedMentionsHtml}
-      <div class="mention-textarea-wrap">
-        <textarea class="inline-j-text" rows="3" placeholder="Update entry... (type @ to tag someone)">${escapeHtml(item.text)}</textarea>
-        <div class="mention-dropdown inline-j-dd hidden"></div>
-      </div>
-      <div style="display:flex; gap:8px;">
-        <button type="button" class="btn btn-mint btn-sm inline-j-save">Save</button>
-        <button type="button" class="btn btn-secondary btn-sm inline-j-cancel">Cancel</button>
-      </div>
-    </div>
-  `;
+  window.cachedPeople = await getAll('people');
+  const allLogs = await getAllDayLogs();
+  const todayObj = getTodayLocal();
+  if (!journalSelectedDateStr) {
+    journalSelectedDateStr = toIsoDateStr(todayObj);
+  }
+  if (datePickerEl && datePickerEl.value !== journalSelectedDateStr) {
+    datePickerEl.value = journalSelectedDateStr;
+  }
 
-  const ta = cardEl.querySelector('.inline-j-text');
-  const dd = cardEl.querySelector('.inline-j-dd');
-  attachAtMentionAutocomplete(ta, dd);
-  if (ta) ta.focus();
+  const normalizedRecords = allLogs
+    .map(rec => ({
+      date: rec.date,
+      secDateKey: rec.secDateKey || getSecondaryCalendarKey(parseLocalDate(rec.date)),
+      entries: normalizeDayLogEntries(rec)
+    }))
+    .filter(rec => rec.entries.length > 0)
+    .sort((a, b) => b.date.localeCompare(a.date));
 
-  cardEl.querySelector('.inline-j-cancel')?.addEventListener('click', (ev) => {
-    ev.stopPropagation();
-    renderJournal();
+  const datesWithLogsSet = new Set(normalizedRecords.map(r => r.date));
+
+  const selectedDateObj = parseLocalDate(journalSelectedDateStr);
+  const weekStartObj = getSundayOfWeek(selectedDateObj);
+  const shortDow = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+  if (weekStripContainer) {
+    let stripHtml = '';
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(weekStartObj.getFullYear(), weekStartObj.getMonth(), weekStartObj.getDate() + i);
+      const dStr = toIsoDateStr(d);
+      const isSelected = dStr === journalSelectedDateStr;
+      const hasLogs = datesWithLogsSet.has(dStr);
+      stripHtml += `
+        <button type="button" class="journal-day-pill ${isSelected ? 'selected' : ''} ${hasLogs ? 'has-logs' : ''}" onclick="selectJournalDate('${dStr}')">
+          <span class="j-dow">${shortDow[i]}</span>
+          <span class="j-num">${d.getDate()}</span>
+          <span class="j-dot"></span>
+        </button>
+      `;
+    }
+    weekStripContainer.innerHTML = stripHtml;
+  }
+
+  const allLabelsSet = new Set(['General']);
+  normalizedRecords.forEach(rec => {
+    rec.entries.forEach(e => {
+      if (e.label) allLabelsSet.add(e.label);
+    });
   });
 
-  cardEl.querySelector('.inline-j-save')?.addEventListener('click', async (ev) => {
-    ev.stopPropagation();
-    const newLabel = (cardEl.querySelector('.inline-j-label')?.value || '').trim() || 'General';
-    let newText = (cardEl.querySelector('.inline-j-text')?.value || '').trim();
-    if (!newText) return;
+  if (labelChipsContainer) {
+    const labelsArr = Array.from(allLabelsSet);
+    const isAllSelected = journalSelectedLabels.length === 0;
+    labelChipsContainer.innerHTML = [
+      `<button type="button" class="chip ${isAllSelected ? 'active' : ''}" onclick="toggleJournalLabelFilter('All')">All</button>`,
+      ...labelsArr.map(lbl => {
+        const active = journalSelectedLabels.includes(lbl);
+        return `<button type="button" class="chip ${active ? 'active' : ''}" onclick="toggleJournalLabelFilter('${escapeJsArg(lbl)}')">${escapeHtml(lbl)}</button>`;
+      })
+    ].join('');
+  }
 
-    for (const person of lockedPeople) {
-      const tagToken = `@${person.name.trim()}`;
-      if (!newText.toLowerCase().includes(tagToken.toLowerCase())) {
-        newText = `${newText} ${tagToken}`.trim();
-      }
+  const isLabelFilterActive = journalSelectedLabels.length > 0;
+  if (headingEl) {
+    if (isLabelFilterActive) {
+      headingEl.textContent = `Filtered by: ${journalSelectedLabels.join(', ')}`;
+    } else {
+      headingEl.textContent = selectedDateObj.toLocaleDateString('en-US', {
+        weekday: 'short', month: 'short', day: 'numeric', year: 'numeric'
+      });
     }
+  }
 
-    const existing = await getDayLog(item.date);
-    const entries = normalizeDayLogEntries(existing);
-    const idx = entries.findIndex(e => e.id === item.id);
-    if (idx !== -1) {
-      entries[idx].label = newLabel;
-      entries[idx].text = newText;
-      entries[idx].updatedAt = Date.now();
+  let itemsToRender = [];
+  if (isLabelFilterActive) {
+    normalizedRecords.forEach(rec => {
+      rec.entries.forEach((entry, idx) => {
+        const entryLabel = entry.label || 'General';
+        if (journalSelectedLabels.includes(entryLabel)) {
+          itemsToRender.push({
+            date: rec.date,
+            secDateKey: rec.secDateKey,
+            index: idx,
+            entry
+          });
+        }
+      });
+    });
+  } else {
+    const selectedDayRecord = normalizedRecords.find(r => r.date === journalSelectedDateStr);
+    if (selectedDayRecord) {
+      selectedDayRecord.entries.forEach((entry, idx) => {
+        itemsToRender.push({
+          date: selectedDayRecord.date,
+          secDateKey: selectedDayRecord.secDateKey,
+          index: idx,
+          entry
+        });
+      });
     }
-    const secDateKey = getSecondaryCalendarKey(parseLocalDate(item.date));
-    await putDayLogRecord({ date: item.date, secDateKey, entries });
-    await syncTaggedPeopleNotesFromLog(item.date, newText);
-    renderPeople();
-    renderJournal();
+  }
+
+  if (!itemsToRender.length) {
+    container.innerHTML = isLabelFilterActive
+      ? '<p class="text-muted" style="font-size:13px;">No journal entries match the selected label(s).</p>'
+      : '<p class="text-muted" style="font-size:13px;">No logs recorded for this day. Tap "+ Log" above to write one.</p>';
+    return;
+  }
+
+  container.innerHTML = '';
+  itemsToRender.forEach(({ date, secDateKey, index, entry }) => {
+    const timeStr = formatLogEntryTimestamp(entry.createdAt);
+    const dateChipHtml = isLabelFilterActive
+      ? `<span class="journal-entry-date-chip">${escapeHtml(formatLogDateBadge(date, entry.createdAt))}</span>`
+      : '';
+    const itemDiv = document.createElement('div');
+    itemDiv.className = 'journal-timeline-item';
+    itemDiv.innerHTML = `
+      <div class="journal-timeline-node">${escapeHtml(timeStr)}</div>
+      <div class="journal-entry-card" title="Long-press for Edit or Delete options">
+        <div class="day-log-entry-header">
+          <span class="journal-label-badge">${escapeHtml(entry.label || 'General')}</span>
+          ${dateChipHtml}
+        </div>
+        <div class="journal-entry-text">${renderTextWithMentions(entry.text)}</div>
+      </div>
+    `;
+    const cardEl = itemDiv.querySelector('.journal-entry-card');
+    if (cardEl) {
+      addLongPressHandler(cardEl, () => openActionModal('dayLog', { date, secDateKey, index, entry }));
+    }
+    container.appendChild(itemDiv);
   });
+}
+
+function selectJournalDate(dateStr) {
+  journalSelectedDateStr = dateStr;
+  renderJournal();
 }
 
 function toggleJournalLabelFilter(label) {
@@ -5304,138 +3924,1214 @@ function toggleJournalLabelFilter(label) {
   renderJournal();
 }
 
-async function renderJournal() {
-  const [dayLogRecords, people] = await Promise.all([getAll('dayLogs'), getAll('people')]);
+// --- PEOPLE TAB & UNIFIED DIRECT-IN-BOX PROFILE MODAL ---
+function generateNextPersonCode(existingPeople) {
+  let maxNum = 0;
+  existingPeople.forEach(p => {
+    const match = /^R(\d+)$/i.exec((p.code || '').trim());
+    if (match) {
+      const n = parseInt(match[1], 10);
+      if (n > maxNum) maxNum = n;
+    }
+  });
+  return `R${String(maxNum + 1).padStart(4, '0')}`;
+}
+
+function getNormalizedPersonNotes(person) {
+  if (Array.isArray(person.notesList)) {
+    return person.notesList.map((n, idx) => ({
+      id: n.id || `${person.id || 'p'}-${idx}-${n.createdAt || Date.now()}`,
+      text: n.text || '',
+      createdAt: n.createdAt || Date.now()
+    }));
+  }
+  if (person.notes && String(person.notes).trim()) {
+    return [{
+      id: `${person.id || 'p'}-legacy`,
+      text: String(person.notes).trim(),
+      createdAt: Date.now()
+    }];
+  }
+  return [];
+}
+
+function openFullPhoto(src, title) {
+  if (!src) return;
+  document.getElementById('photo-viewer-title').textContent = title || 'Photo';
+  document.getElementById('photo-viewer-img').src = src;
+  document.getElementById('photo-viewer-modal').classList.remove('hidden');
+}
+
+function handlePersonPhotoInputChange(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    editingPersonPhoto = ev.target.result;
+    const preview = document.getElementById('person-photo-preview');
+    preview.innerHTML = `<img src="${editingPersonPhoto}" alt="Preview">`;
+    preview.querySelector('img').addEventListener('click', () => openFullPhoto(editingPersonPhoto, 'Photo Preview'));
+  };
+  reader.readAsDataURL(file);
+}
+
+function resetPersonFormForCreate() {
+  document.getElementById('person-form').reset();
+  document.getElementById('person-id').value = '';
+  document.getElementById('person-serial-code').value = '';
+  document.getElementById('person-form-heading').textContent = 'Add Person';
+  document.getElementById('save-person-btn').textContent = 'Save Person';
+  editingPersonPhoto = null;
+  document.getElementById('person-photo-preview').innerHTML = '';
+  document.getElementById('phones-container').innerHTML = '';
+  document.getElementById('emails-container').innerHTML = '';
+  document.getElementById('relationships-container').innerHTML = '';
+
+  const remCheck = document.getElementById('person-reminder-enabled');
+  const remDays = document.getElementById('person-reminder-days');
+  if (remCheck) remCheck.checked = false;
+  if (remDays) {
+    remDays.value = '30';
+    remDays.disabled = true;
+  }
+
+  addDynamicField('phones-container', 'phone', '');
+  addDynamicField('emails-container', 'email', '');
+  setDropdownValue('person-type-search', 'person-type', customPersonTypes[0] || 'General');
+}
+
+function addDynamicField(containerId, type, value = '') {
+  const container = document.getElementById(containerId);
+  const div = document.createElement('div');
+  div.className = 'dynamic-row';
+  div.innerHTML = `
+    <input type="${type === 'email' ? 'email' : 'text'}" class="dyn-${type}" value="${escapeHtml(value)}" placeholder="${type === 'email' ? 'email@example.com' : '+1 234 567 890'}">
+    <button type="button" class="btn-danger btn-sm" onclick="this.parentElement.remove()">X</button>
+  `;
+  container.appendChild(div);
+}
+
+async function addRelationshipField(targetId = '', relName = '') {
+  const people = await getAll('people');
+  const currentId = document.getElementById('person-id').value;
+  const container = document.getElementById('relationships-container');
+  const div = document.createElement('div');
+  div.className = 'dynamic-row';
+
+  const options = people
+    .filter(p => p.id != currentId)
+    .map(p => `<option value="${p.id}" ${p.id == targetId ? 'selected' : ''}>${escapeHtml(p.name)}</option>`)
+    .join('');
+
+  div.innerHTML = `
+    <select class="rel-person-select">
+      <option value="">-- Select Person --</option>
+      ${options}
+    </select>
+    <input type="text" class="rel-type-input" value="${escapeHtml(relName)}" placeholder="e.g., Spouse, Brother...">
+    <button type="button" class="btn-danger btn-sm" onclick="this.parentElement.remove()">X</button>
+  `;
+  container.appendChild(div);
+}
+
+async function handlePersonSubmit(e) {
+  e.preventDefault();
+  const id = document.getElementById('person-id').value;
+  const people = await getAll('people');
+  const phones = Array.from(document.querySelectorAll('.dyn-phone')).map(i => i.value.trim()).filter(Boolean);
+  const emails = Array.from(document.querySelectorAll('.dyn-email')).map(i => i.value.trim()).filter(Boolean);
+
+  const relationships = Array.from(document.querySelectorAll('#relationships-container .dynamic-row')).map(row => ({
+    targetId: row.querySelector('.rel-person-select').value,
+    relName: row.querySelector('.rel-type-input').value.trim()
+  })).filter(r => r.targetId);
+
+  const typeSearchVal = document.getElementById('person-type-search')?.value.trim();
+  const personTypeVal = document.getElementById('person-type')?.value || typeSearchVal || 'General';
+  if (personTypeVal && !customPersonTypes.includes(personTypeVal)) {
+    customPersonTypes.push(personTypeVal);
+  }
+
+  let existingNotesList = [];
+  let previousRelationships = [];
+  let code = document.getElementById('person-serial-code').value;
+  if (id) {
+    const existing = people.find(p => p.id == parseInt(id, 10));
+    if (existing) {
+      existingNotesList = getNormalizedPersonNotes(existing);
+      previousRelationships = Array.isArray(existing.relationships) ? existing.relationships : [];
+      if (!code && existing.code) code = existing.code;
+    }
+  }
+  if (!code) {
+    code = generateNextPersonCode(people);
+  }
+
+  const initialNote = document.getElementById('person-notes').value.trim();
+  if (initialNote) {
+    if (!id) {
+      existingNotesList = [{ id: `${Date.now()}-init`, text: initialNote, createdAt: Date.now() }];
+    } else if (!existingNotesList.length) {
+      existingNotesList = [{ id: `${Date.now()}-init`, text: initialNote, createdAt: Date.now() }];
+    }
+  }
+
+  const reminderEnabled = Boolean(document.getElementById('person-reminder-enabled')?.checked);
+  const reminderDays = parseInt(document.getElementById('person-reminder-days')?.value, 10) || 30;
+
+  const personObj = {
+    code,
+    name: document.getElementById('person-name').value.trim(),
+    type: personTypeVal,
+    photo: editingPersonPhoto,
+    phones,
+    emails,
+    relationships,
+    reminderEnabled,
+    reminderDays,
+    notes: existingNotesList.map(n => n.text).join('\n'),
+    notesList: existingNotesList
+  };
+  if (id) personObj.id = parseInt(id, 10);
+
+  const savedId = await saveItem('people', personObj);
+  if (!personObj.id && savedId) personObj.id = savedId;
+
+  await syncPersonReminder(personObj);
+  await syncBidirectionalRelationships(personObj, previousRelationships);
+
+  resetPersonFormForCreate();
+  document.getElementById('add-person-modal')?.classList.add('hidden');
+  renderPeople();
+  renderReminders();
+  renderHome();
+}
+
+async function renderPeople() {
+  const people = await getAll('people');
+  const reminders = await getAll('reminders');
+  const events = await getAll('events');
   window.cachedPeople = people;
-  const today = getTodayLocal();
-  if (!journalSelectedDateStr) {
-    journalSelectedDateStr = toIsoDateStr(today);
-  }
 
-  const datePicker = document.getElementById('journal-date-picker');
-  if (datePicker) datePicker.value = journalSelectedDateStr;
-
-  const logDatesSet = new Set();
-  const labelSet = new Set(['General']);
-  const allEntries = [];
-
-  dayLogRecords.forEach(rec => {
-    const entries = normalizeDayLogEntries(rec);
-    if (entries.length) {
-      logDatesSet.add(rec.date);
-      entries.forEach(e => {
-        const lbl = e.label || 'General';
-        labelSet.add(lbl);
-        allEntries.push({ ...e, label: lbl, date: rec.date });
-      });
+  const remByPersonId = new Map();
+  reminders.forEach(r => {
+    if (r && r.linkedPersonId !== undefined && r.linkedPersonId !== null) {
+      remByPersonId.set(String(r.linkedPersonId), r);
     }
   });
 
-  const selectedDateObj = parseLocalDate(journalSelectedDateStr);
-  const weekStart = getStartOfWeek(selectedDateObj, 0);
-  const weekDates = getWeekDateStrings(weekStart);
-  const shortDays = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
-  const weekStrip = document.getElementById('journal-week-strip');
-  if (weekStrip) {
-    weekStrip.innerHTML = '';
-    weekDates.forEach((dStr, idx) => {
-      const dObj = parseLocalDate(dStr);
-      const pill = document.createElement('button');
-      pill.type = 'button';
-      pill.className = `journal-day-pill ${dStr === journalSelectedDateStr ? 'selected' : ''} ${logDatesSet.has(dStr) ? 'has-logs' : ''}`;
-      pill.innerHTML = `
-        <span class="j-dow">${shortDays[idx]}</span>
-        <span class="j-num">${dObj.getDate()}</span>
-        <span class="j-dot"></span>
-      `;
-      pill.addEventListener('click', () => {
-        journalSelectedDateStr = dStr;
-        renderJournal();
-      });
-      weekStrip.appendChild(pill);
-    });
+  customPersonTypes = [...new Set(['General', ...people.map(p => p.type).filter(Boolean), ...customPersonTypes])];
+  const typeChips = document.getElementById('person-type-chips');
+  if (typeChips) {
+    typeChips.innerHTML = ['All', ...customPersonTypes].map(t => `
+      <div class="chip ${currentPersonType === t ? 'active' : ''}" onclick="selectPersonType('${escapeJsArg(t)}')">${escapeHtml(t)}</div>
+    `).join('');
   }
 
-  journalSelectedLabels = journalSelectedLabels.filter(l => labelSet.has(l));
-  const chipsContainer = document.getElementById('journal-label-chips');
-  if (chipsContainer) {
-    const isAllActive = journalSelectedLabels.length === 0;
-    const allLabels = ['All', ...Array.from(labelSet)];
-    chipsContainer.innerHTML = allLabels.map(lbl => {
-      const active = lbl === 'All' ? isAllActive : journalSelectedLabels.includes(lbl);
-      return `<div class="chip ${active ? 'active' : ''}" onclick="toggleJournalLabelFilter('${escapeJsArg(lbl)}')">${escapeHtml(lbl)}</div>`;
-    }).join('');
-  }
-
-  const headingEl = document.getElementById('journal-selected-day-heading');
-  const isLabelFiltering = journalSelectedLabels.length > 0;
-  if (headingEl) {
-    if (isLabelFiltering) {
-      headingEl.textContent = `Filtered (${journalSelectedLabels.join(', ')})`;
-    } else {
-      headingEl.textContent = `Logs — ${selectedDateObj.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}`;
-    }
-  }
-
-  let matchingEntries = isLabelFiltering
-    ? allEntries.filter(e => journalSelectedLabels.includes(e.label))
-    : allEntries.filter(e => e.date === journalSelectedDateStr);
-
-  matchingEntries.sort((a, b) => {
-    const dateCmp = String(b.date || '').localeCompare(String(a.date || ''));
-    if (dateCmp !== 0) return dateCmp;
-    return (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0);
+  const filtered = people.filter(p => {
+    const matchesType = currentPersonType === 'All' || (p.type || 'General') === currentPersonType;
+    if (!matchesType) return false;
+    if (!peopleSearchQuery) return true;
+    const inName = (p.name || '').toLowerCase().includes(peopleSearchQuery);
+    const inCode = (p.code || '').toLowerCase().includes(peopleSearchQuery);
+    const inType = (p.type || '').toLowerCase().includes(peopleSearchQuery);
+    return inName || inCode || inType;
   });
 
-  const timelineContainer = document.getElementById('journal-timeline-container');
-  if (!timelineContainer) return;
-  timelineContainer.innerHTML = '';
+  const list = document.getElementById('people-list');
+  list.innerHTML = '';
 
-  if (!matchingEntries.length) {
-    const emptyMsg = isLabelFiltering
-      ? 'No journal logs match the selected label(s).'
-      : 'No journal logs for this day. Tap "+ Log" to add an entry.';
-    timelineContainer.innerHTML = `<div class="text-muted" style="font-size:13px; padding:4px 0;">${emptyMsg}</div>`;
+  if (!filtered.length) {
+    list.innerHTML = '<div class="text-muted" style="font-size:13px; padding:4px 0;">No people match this view.</div>';
     return;
   }
 
-  matchingEntries.forEach(item => {
-    const row = document.createElement('div');
-    row.className = 'journal-timeline-item';
+  filtered.forEach(p => {
+    const item = document.createElement('div');
+    item.className = 'person-row-card';
+    const initial = (p.name || '?').trim().charAt(0).toUpperCase();
+    const avatarHtml = p.photo
+      ? `<img src="${p.photo}" class="photo-avatar clickable-photo" alt="${escapeHtml(p.name)}">`
+      : `<div class="photo-avatar">${escapeHtml(initial)}</div>`;
 
-    const node = document.createElement('div');
-    node.className = 'journal-timeline-node';
-    node.textContent = item.label || 'General';
+    const primaryPhone = p.phones && p.phones.length ? p.phones[0] : '';
+    const primaryEmail = p.emails && p.emails.length ? p.emails[0] : '';
 
-    const card = document.createElement('div');
-    card.className = 'journal-entry-card';
-    const timeStr = new Date(item.updatedAt || item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const entryDateDisplay = parseLocalDate(item.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-    const formattedEntryHtml = formatLogTextWithMentionsHtml(item.text, people);
-    card.innerHTML = `
-      <div class="journal-timeline-time">${timeStr} &bull; <span class="journal-entry-date-chip">${escapeHtml(entryDateDisplay)}</span></div>
-      <div class="journal-entry-text">${formattedEntryHtml}</div>
-    `;
+    const linkedRem = remByPersonId.get(String(p.id));
+    const scoreBadgeHtml = (p.reminderEnabled && linkedRem)
+      ? `<span class="person-score-pill" data-rem-id="${linkedRem.id}" title="View completion calendar">${getReminderCompletionScoreThroughYesterday(linkedRem)}%</span>`
+      : '';
 
-    card.addEventListener('click', (e) => {
-      if (card.querySelector('.journal-inline-edit-box')) return;
-      openInlineJournalEntryEditor(card, item);
+    const pNameLower = (p.name || '').trim().toLowerCase();
+    const hasReminder = Boolean(p.reminderEnabled || linkedRem);
+    const hasBirthday = events.some(ev => {
+      const evType = (ev.type || '').toLowerCase();
+      if (!evType.includes('birthday')) return false;
+      const evPersons = Array.isArray(ev.persons) ? ev.persons.map(n => String(n).trim().toLowerCase()) : [];
+      return evPersons.includes(pNameLower);
+    });
+    const hasAnniversary = events.some(ev => {
+      const evType = (ev.type || '').toLowerCase();
+      if (!evType.includes('anniversary') || evType.includes('death')) return false;
+      const evPersons = Array.isArray(ev.persons) ? ev.persons.map(n => String(n).trim().toLowerCase()) : [];
+      return evPersons.includes(pNameLower);
     });
 
-    addLongPressHandler(card, () => openActionModal('dayLogs', {
-      id: item.id,
-      date: item.date,
-      text: item.text,
-      label: item.label || 'General'
-    }));
+    item.innerHTML = `
+      <div class="person-card-header">
+        ${avatarHtml}
+        <div style="min-width:0;">
+          <div class="item-title" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(p.name)}</div>
+          <div class="item-details">${escapeHtml(p.code || '')}</div>
+          <div class="person-rba-row" title="R: Reminder, B: Birthday, A: Anniversary">
+            <span class="rba-circle ${hasReminder ? 'active-r' : ''}">R</span>
+            <span class="rba-circle ${hasBirthday ? 'active-b' : ''}">B</span>
+            <span class="rba-circle ${hasAnniversary ? 'active-a' : ''}">A</span>
+          </div>
+        </div>
+      </div>
+      <div class="person-right-actions">
+        <div class="person-top-badges">
+          ${scoreBadgeHtml}
+          <span class="person-rel-badge">${escapeHtml(p.type || 'General')}</span>
+        </div>
+        <div class="quick-contact-icons">
+          <a href="${primaryPhone ? `tel:${encodeURIComponent(primaryPhone)}` : '#'}" class="quick-icon-pill ${primaryPhone ? '' : 'disabled'}" title="Call" onclick="event.stopPropagation()">&#128222;</a>
+          <a href="${primaryEmail ? `mailto:${encodeURIComponent(primaryEmail)}` : '#'}" class="quick-icon-pill ${primaryEmail ? '' : 'disabled'}" title="Email" onclick="event.stopPropagation()">&#9993;</a>
+        </div>
+      </div>
+    `;
 
-    row.appendChild(node);
-    row.appendChild(card);
-    timelineContainer.appendChild(row);
+    const scoreBadge = item.querySelector('.person-score-pill');
+    if (scoreBadge) {
+      scoreBadge.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openReminderHabitCalendar(Number(scoreBadge.dataset.remId));
+      });
+    }
+
+    const avatarImg = item.querySelector('img.photo-avatar');
+    if (avatarImg) {
+      avatarImg.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openFullPhoto(p.photo, p.name);
+      });
+    }
+
+    item.addEventListener('click', () => {
+      isPersonDetailEditing = false;
+      personEditDraft = null;
+      showPersonDetails(p.id);
+    });
+    addLongPressHandler(item, () => openActionModal('people', p));
+    list.appendChild(item);
   });
 }
 
-// --- BACKUP & RESTORE SYSTEM ---
+function selectPersonType(t) {
+  currentPersonType = t;
+  renderPeople();
+}
+
+function addPersonTypePrompt(prefill = '') {
+  const name = prompt('Enter new person type:', prefill || '');
+  if (name && name.trim()) {
+    const clean = name.trim();
+    if (!customPersonTypes.includes(clean)) customPersonTypes.push(clean);
+    currentPersonType = clean;
+    setDropdownValue('person-type-search', 'person-type', clean);
+    renderPeople();
+  }
+}
+
+function createPersonEditDraft(person) {
+  return {
+    name: person.name || '',
+    type: person.type || 'General',
+    photo: person.photo || null,
+    reminderEnabled: Boolean(person.reminderEnabled),
+    reminderDays: [7, 15, 30, 90].includes(parseInt(person.reminderDays, 10)) ? parseInt(person.reminderDays, 10) : 30,
+    phones: Array.isArray(person.phones) && person.phones.length ? [...person.phones] : [''],
+    emails: Array.isArray(person.emails) && person.emails.length ? [...person.emails] : [''],
+    relationships: Array.isArray(person.relationships)
+      ? person.relationships.map(r => ({ targetId: String(r.targetId || ''), relName: r.relName || '' }))
+      : []
+  };
+}
+
+function syncDraftFromPersonDetailDOM() {
+  if (!personEditDraft) return;
+  const nameEl = document.getElementById('detail-edit-name');
+  if (nameEl) personEditDraft.name = nameEl.value;
+  const typeEl = document.getElementById('detail-edit-type');
+  if (typeEl) personEditDraft.type = typeEl.value || 'General';
+  const remCheckEl = document.getElementById('detail-edit-rem-enabled');
+  if (remCheckEl) personEditDraft.reminderEnabled = remCheckEl.checked;
+  const remDaysEl = document.getElementById('detail-edit-rem-days');
+  if (remDaysEl) personEditDraft.reminderDays = parseInt(remDaysEl.value, 10) || 30;
+
+  const phoneInputs = document.querySelectorAll('#detail-edit-phones .detail-phone-input');
+  if (phoneInputs.length) {
+    personEditDraft.phones = Array.from(phoneInputs).map(inp => inp.value);
+  }
+  const emailInputs = document.querySelectorAll('#detail-edit-emails .detail-email-input');
+  if (emailInputs.length) {
+    personEditDraft.emails = Array.from(emailInputs).map(inp => inp.value);
+  }
+  const relRows = document.querySelectorAll('#detail-edit-rels .detail-rel-row');
+  if (relRows.length || document.getElementById('detail-edit-rels')) {
+    personEditDraft.relationships = Array.from(relRows).map(row => ({
+      targetId: row.querySelector('.detail-rel-target')?.value || '',
+      relName: row.querySelector('.detail-rel-label')?.value || ''
+    }));
+  }
+}
+
+async function showPersonDetails(id) {
+  activeDetailPersonId = id;
+  const people = await getAll('people');
+  const p = people.find(person => person.id == id);
+  if (!p) return;
+
+  if (isPersonDetailEditing && !personEditDraft) {
+    personEditDraft = createPersonEditDraft(p);
+  }
+
+  const body = document.getElementById('person-details-body');
+  const notesList = getNormalizedPersonNotes(p);
+  const currentPhoto = isPersonDetailEditing && personEditDraft ? personEditDraft.photo : p.photo;
+
+  const photoHtml = currentPhoto
+    ? `<img src="${currentPhoto}" id="detail-person-photo" class="photo-avatar clickable-photo" style="width:68px; height:68px;" alt="${escapeHtml(p.name)}">`
+    : `<div class="photo-avatar" style="width:68px; height:68px; font-size:26px;">${escapeHtml((p.name || '?').trim().charAt(0).toUpperCase())}</div>`;
+
+  if (!isPersonDetailEditing) {
+    const phonesHtml = p.phones && p.phones.length
+      ? p.phones.map(ph => `<div><a href="tel:${encodeURIComponent(ph)}" class="contact-link">${escapeHtml(ph)}</a></div>`).join('')
+      : '<div class="text-muted" style="font-size:13px;">None</div>';
+
+    const emailsHtml = p.emails && p.emails.length
+      ? p.emails.map(em => `<div><a href="mailto:${encodeURIComponent(em)}" class="contact-link">${escapeHtml(em)}</a></div>`).join('')
+      : '<div class="text-muted" style="font-size:13px;">None</div>';
+
+    const relsHtml = p.relationships && p.relationships.length
+      ? p.relationships.map(r => {
+          const target = people.find(tp => tp.id == r.targetId);
+          return target
+            ? `<div>${escapeHtml(r.relName)}: <span class="rel-link" onclick="showPersonDetails(${target.id})">${escapeHtml(target.name)}</span></div>`
+            : '';
+        }).join('')
+      : '<div class="text-muted" style="font-size:13px;">None</div>';
+
+    const notesHtml = notesList.length
+      ? notesList.map((n, idx) => `
+          <div class="person-note-item" data-note-idx="${idx}">
+            <div style="white-space:pre-wrap; user-select:text;">${escapeHtml(n.text)}</div>
+          </div>
+        `).join('')
+      : '<p class="text-muted" style="font-size:13px;">No notes added.</p>';
+
+    const cadenceLabel = p.reminderEnabled ? `Every ${p.reminderDays || 30} days` : 'Off';
+
+    body.innerHTML = `
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:14px; padding-right:24px;">
+        <div style="display:flex; align-items:center; gap:12px; min-width:0;">
+          ${photoHtml}
+          <div style="min-width:0;">
+            <h2 style="margin-bottom:2px;">${escapeHtml(p.name)}</h2>
+            <div class="person-code-subline">${escapeHtml(p.code || '')} &bull; ${escapeHtml(p.type || 'General')}</div>
+          </div>
+        </div>
+        <button type="button" id="enter-person-edit-btn" class="btn btn-secondary btn-sm">Edit</button>
+      </div>
+
+      <div class="person-box-section">
+        <h4>Phones</h4>
+        ${phonesHtml}
+      </div>
+
+      <div class="person-box-section">
+        <h4>Emails</h4>
+        ${emailsHtml}
+      </div>
+
+      <div class="person-box-section">
+        <h4>Relationships</h4>
+        ${relsHtml}
+      </div>
+
+      <div class="person-box-section">
+        <h4>Reminder (Alert)</h4>
+        <div style="font-size:13px;">${escapeHtml(cadenceLabel)}</div>
+      </div>
+
+      <div class="person-box-section">
+        <div class="person-notes-header">
+          <h4>Notes (${notesList.length})</h4>
+          <button type="button" id="toggle-add-person-note-btn" class="plus-mini-btn" title="Add Note">+</button>
+        </div>
+        <div id="new-person-note-form" class="hidden" style="margin:8px 0;">
+          <textarea id="new-person-note-textarea" rows="2" placeholder="Write a note for ${escapeHtml(p.name)}..."></textarea>
+          <div class="day-log-actions">
+            <button type="button" id="save-new-person-note-btn" class="btn btn-mint btn-sm">Save Note</button>
+            <button type="button" id="cancel-new-person-note-btn" class="btn btn-secondary btn-sm">Cancel</button>
+          </div>
+        </div>
+        <div id="person-notes-list">${notesHtml}</div>
+      </div>
+    `;
+
+    const detailPhoto = document.getElementById('detail-person-photo');
+    if (detailPhoto && p.photo) {
+      detailPhoto.addEventListener('click', () => openFullPhoto(p.photo, p.name));
+    }
+
+    document.getElementById('enter-person-edit-btn')?.addEventListener('click', () => {
+      isPersonDetailEditing = true;
+      personEditDraft = createPersonEditDraft(p);
+      showPersonDetails(p.id);
+    });
+
+    body.querySelectorAll('.person-note-item').forEach(noteEl => {
+      const idx = parseInt(noteEl.dataset.noteIdx, 10);
+      addLongPressHandler(noteEl, () => openActionModal('personNote', { personId: p.id, index: idx, note: notesList[idx] }));
+    });
+
+    document.getElementById('toggle-add-person-note-btn').addEventListener('click', () => {
+      const form = document.getElementById('new-person-note-form');
+      form.classList.toggle('hidden');
+      if (!form.classList.contains('hidden')) {
+        document.getElementById('new-person-note-textarea').focus();
+      }
+    });
+
+    document.getElementById('cancel-new-person-note-btn').addEventListener('click', () => {
+      document.getElementById('new-person-note-form').classList.add('hidden');
+    });
+
+    document.getElementById('save-new-person-note-btn').addEventListener('click', async () => {
+      const text = document.getElementById('new-person-note-textarea').value.trim();
+      if (!text) return;
+      notesList.unshift({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        text,
+        createdAt: Date.now()
+      });
+      p.notesList = notesList;
+      p.notes = notesList.map(n => n.text).join('\n');
+      await saveItem('people', p);
+      renderPeople();
+      await showPersonDetails(p.id);
+    });
+  } else {
+    const draft = personEditDraft;
+    const allTypes = [...new Set(['General', ...customPersonTypes, draft.type])];
+    const typeOptsHtml = allTypes.map(t => `<option value="${escapeHtml(t)}" ${t === draft.type ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('');
+
+    const phonesEditHtml = draft.phones.map((ph, idx) => `
+      <div class="dynamic-row">
+        <input type="text" class="detail-phone-input" value="${escapeHtml(ph)}" placeholder="+1 234 567 890">
+        <button type="button" class="btn-danger btn-sm" onclick="removePersonDetailField('phones', ${idx})">X</button>
+      </div>
+    `).join('');
+
+    const emailsEditHtml = draft.emails.map((em, idx) => `
+      <div class="dynamic-row">
+        <input type="email" class="detail-email-input" value="${escapeHtml(em)}" placeholder="email@example.com">
+        <button type="button" class="btn-danger btn-sm" onclick="removePersonDetailField('emails', ${idx})">X</button>
+      </div>
+    `).join('');
+
+    const otherPeople = people.filter(op => op.id != p.id);
+    const relsEditHtml = draft.relationships.map((rel, idx) => {
+      const opts = otherPeople.map(op => `<option value="${op.id}" ${String(op.id) === String(rel.targetId) ? 'selected' : ''}>${escapeHtml(op.name)}</option>`).join('');
+      return `
+        <div class="dynamic-row detail-rel-row">
+          <select class="detail-rel-target">
+            <option value="">-- Person --</option>
+            ${opts}
+          </select>
+          <input type="text" class="detail-rel-label" value="${escapeHtml(rel.relName)}" placeholder="Relation...">
+          <button type="button" class="btn-danger btn-sm" onclick="removePersonDetailField('relationships', ${idx})">X</button>
+        </div>
+      `;
+    }).join('');
+
+    const notesHtml = notesList.length
+      ? notesList.map((n, idx) => `
+          <div class="person-note-item" data-note-idx="${idx}">
+            <div style="white-space:pre-wrap; user-select:text;">${escapeHtml(n.text)}</div>
+          </div>
+        `).join('')
+      : '<p class="text-muted" style="font-size:13px;">No notes added.</p>';
+
+    body.innerHTML = `
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px; padding-right:24px;">
+        <h2 style="margin:0;">Edit Profile</h2>
+        <div style="display:flex; gap:6px;">
+          <button type="button" id="cancel-person-edit-btn" class="btn btn-secondary btn-sm">Cancel</button>
+          <button type="button" id="save-person-edit-btn" class="btn btn-mint btn-sm">Save</button>
+        </div>
+      </div>
+
+      <div class="person-box-section">
+        <div style="display:flex; align-items:center; gap:12px; margin-bottom:10px;">
+          ${photoHtml}
+          <div style="flex:1;">
+            <label style="font-size:11px; font-weight:600; color:var(--text-muted); display:block; margin-bottom:4px;">Change Photo</label>
+            <input type="file" id="detail-edit-photo-input" accept="image/*" style="padding:6px 8px; font-size:12px;">
+          </div>
+        </div>
+        <div class="form-row-2col">
+          <div>
+            <label style="font-size:11px; font-weight:600; color:var(--text-muted); display:block; margin-bottom:4px;">Full Name</label>
+            <input type="text" id="detail-edit-name" value="${escapeHtml(draft.name)}" placeholder="Full Name">
+          </div>
+          <div>
+            <label style="font-size:11px; font-weight:600; color:var(--text-muted); display:block; margin-bottom:4px;">Type</label>
+            <select id="detail-edit-type">${typeOptsHtml}</select>
+          </div>
+        </div>
+      </div>
+
+      <div class="person-box-section">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+          <h4 style="margin:0;">Phones</h4>
+          <button type="button" class="btn-sm" onclick="addPersonDetailField('phones')">+ Add</button>
+        </div>
+        <div id="detail-edit-phones">${phonesEditHtml}</div>
+      </div>
+
+      <div class="person-box-section">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+          <h4 style="margin:0;">Emails</h4>
+          <button type="button" class="btn-sm" onclick="addPersonDetailField('emails')">+ Add</button>
+        </div>
+        <div id="detail-edit-emails">${emailsEditHtml}</div>
+      </div>
+
+      <div class="person-box-section">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+          <h4 style="margin:0;">Relationships</h4>
+          <button type="button" class="btn-sm" onclick="addPersonDetailField('relationships')">+ Add</button>
+        </div>
+        <div id="detail-edit-rels">${relsEditHtml}</div>
+      </div>
+
+      <div class="person-box-section">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+          <label class="checkbox-inline" for="detail-edit-rem-enabled">
+            <input type="checkbox" id="detail-edit-rem-enabled" ${draft.reminderEnabled ? 'checked' : ''}>
+            <span>Reminder (Alert)</span>
+          </label>
+          <select id="detail-edit-rem-days" class="compact-days-select" ${draft.reminderEnabled ? '' : 'disabled'}>
+            <option value="7" ${draft.reminderDays === 7 ? 'selected' : ''}>7 days</option>
+            <option value="15" ${draft.reminderDays === 15 ? 'selected' : ''}>15 days</option>
+            <option value="30" ${draft.reminderDays === 30 ? 'selected' : ''}>30 days</option>
+            <option value="90" ${draft.reminderDays === 90 ? 'selected' : ''}>90 days</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="person-box-section">
+        <div class="person-notes-header">
+          <h4>Notes (${notesList.length})</h4>
+          <button type="button" id="toggle-add-person-note-btn" class="plus-mini-btn" title="Add Note">+</button>
+        </div>
+        <div id="new-person-note-form" class="hidden" style="margin:8px 0;">
+          <textarea id="new-person-note-textarea" rows="2" placeholder="Write a note for ${escapeHtml(p.name)}..."></textarea>
+          <div class="day-log-actions">
+            <button type="button" id="save-new-person-note-btn" class="btn btn-mint btn-sm">Save Note</button>
+            <button type="button" id="cancel-new-person-note-btn" class="btn btn-secondary btn-sm">Cancel</button>
+          </div>
+        </div>
+        <div id="person-notes-list">${notesHtml}</div>
+      </div>
+    `;
+
+    document.getElementById('detail-edit-photo-input')?.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      syncDraftFromPersonDetailDOM();
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        personEditDraft.photo = ev.target.result;
+        showPersonDetails(p.id);
+      };
+      reader.readAsDataURL(file);
+    });
+
+    document.getElementById('detail-edit-rem-enabled')?.addEventListener('change', (e) => {
+      const daysSel = document.getElementById('detail-edit-rem-days');
+      if (daysSel) daysSel.disabled = !e.target.checked;
+    });
+
+    document.getElementById('cancel-person-edit-btn')?.addEventListener('click', () => {
+      isPersonDetailEditing = false;
+      personEditDraft = null;
+      showPersonDetails(p.id);
+    });
+
+    document.getElementById('save-person-edit-btn')?.addEventListener('click', async () => {
+      syncDraftFromPersonDetailDOM();
+      const cleanName = personEditDraft.name.trim();
+      if (!cleanName) {
+        alert('Name cannot be empty.');
+        return;
+      }
+
+      const previousRelationships = Array.isArray(p.relationships) ? p.relationships : [];
+      p.name = cleanName;
+      p.type = personEditDraft.type || 'General';
+      if (!customPersonTypes.includes(p.type)) customPersonTypes.push(p.type);
+      p.photo = personEditDraft.photo;
+      p.phones = personEditDraft.phones.map(s => s.trim()).filter(Boolean);
+      p.emails = personEditDraft.emails.map(s => s.trim()).filter(Boolean);
+      p.relationships = personEditDraft.relationships
+        .map(r => ({ targetId: r.targetId, relName: (r.relName || '').trim() || 'Related' }))
+        .filter(r => r.targetId);
+      p.reminderEnabled = Boolean(personEditDraft.reminderEnabled);
+      p.reminderDays = [7, 15, 30, 90].includes(personEditDraft.reminderDays) ? personEditDraft.reminderDays : 30;
+
+      await saveItem('people', p);
+      await syncPersonReminder(p);
+      await syncBidirectionalRelationships(p, previousRelationships);
+
+      isPersonDetailEditing = false;
+      personEditDraft = null;
+      renderPeople();
+      renderReminders();
+      renderHome();
+      await showPersonDetails(p.id);
+    });
+
+    body.querySelectorAll('.person-note-item').forEach(noteEl => {
+      const idx = parseInt(noteEl.dataset.noteIdx, 10);
+      addLongPressHandler(noteEl, () => openActionModal('personNote', { personId: p.id, index: idx, note: notesList[idx] }));
+    });
+
+    document.getElementById('toggle-add-person-note-btn')?.addEventListener('click', () => {
+      const form = document.getElementById('new-person-note-form');
+      form?.classList.toggle('hidden');
+      if (form && !form.classList.contains('hidden')) {
+        document.getElementById('new-person-note-textarea')?.focus();
+      }
+    });
+
+    document.getElementById('cancel-new-person-note-btn')?.addEventListener('click', () => {
+      document.getElementById('new-person-note-form')?.classList.add('hidden');
+    });
+
+    document.getElementById('save-new-person-note-btn')?.addEventListener('click', async () => {
+      const text = document.getElementById('new-person-note-textarea')?.value.trim();
+      if (!text) return;
+      notesList.unshift({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        text,
+        createdAt: Date.now()
+      });
+      p.notesList = notesList;
+      p.notes = notesList.map(n => n.text).join('\n');
+      await saveItem('people', p);
+      renderPeople();
+      await showPersonDetails(p.id);
+    });
+  }
+
+  document.getElementById('person-details-modal').classList.remove('hidden');
+}
+
+function addPersonDetailField(fieldKey) {
+  syncDraftFromPersonDetailDOM();
+  if (!personEditDraft) return;
+  if (fieldKey === 'phones') personEditDraft.phones.push('');
+  else if (fieldKey === 'emails') personEditDraft.emails.push('');
+  else if (fieldKey === 'relationships') personEditDraft.relationships.push({ targetId: '', relName: '' });
+  if (activeDetailPersonId) showPersonDetails(activeDetailPersonId);
+}
+
+function removePersonDetailField(fieldKey, index) {
+  syncDraftFromPersonDetailDOM();
+  if (!personEditDraft || !Array.isArray(personEditDraft[fieldKey])) return;
+  personEditDraft[fieldKey].splice(index, 1);
+  if (activeDetailPersonId) showPersonDetails(activeDetailPersonId);
+}
+
+// --- SEARCHABLE DROPDOWNS FOR PEOPLE ---
+function setupTaskPersonSearch() {
+  const searchInput = document.getElementById('task-assigned-search');
+  const hiddenInput = document.getElementById('task-assigned');
+  const resultsDiv = document.getElementById('task-assigned-results');
+
+  const renderTaskPersonMatches = (q = '') => {
+    const people = window.cachedPeople || [];
+    const filtered = q
+      ? people.filter(p => (p.name || '').toLowerCase().includes(q) || (p.code || '').toLowerCase().includes(q))
+      : people;
+    if (filtered.length === 0) {
+      resultsDiv.innerHTML = '<div class="search-result-item text-muted">No matches</div>';
+    } else {
+      resultsDiv.innerHTML = filtered.map(p => `
+        <div class="search-result-item" data-id="${p.id}" data-name="${escapeHtml(p.name)}">${escapeHtml(p.name)} <span class="text-muted">(${escapeHtml(p.code || '')})</span></div>
+      `).join('');
+      resultsDiv.querySelectorAll('.search-result-item[data-id]').forEach(el => {
+        el.addEventListener('click', () => {
+          hiddenInput.value = el.dataset.id;
+          searchInput.value = el.dataset.name;
+          resultsDiv.classList.add('hidden');
+        });
+      });
+    }
+    resultsDiv.classList.remove('hidden');
+  };
+
+  searchInput.addEventListener('focus', () => renderTaskPersonMatches(searchInput.value.toLowerCase().trim()));
+  searchInput.addEventListener('input', () => {
+    const q = searchInput.value.toLowerCase().trim();
+    if (!q) {
+      hiddenInput.value = '';
+    }
+    renderTaskPersonMatches(q);
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#task-assigned-search') && !e.target.closest('#task-assigned-results')) {
+      resultsDiv.classList.add('hidden');
+    }
+  });
+}
+
+function setupEventPersonSearch() {
+  const searchInput = document.getElementById('event-person-search');
+  const resultsDiv = document.getElementById('event-person-results');
+
+  const renderEventPersonMatches = (q = '') => {
+    const people = window.cachedPeople || [];
+    const filtered = people.filter(p => !selectedEventPersons.includes(p.name) && (!q || (p.name || '').toLowerCase().includes(q) || (p.code || '').toLowerCase().includes(q)));
+    if (filtered.length === 0) {
+      resultsDiv.innerHTML = '<div class="search-result-item text-muted">No matches</div>';
+    } else {
+      resultsDiv.innerHTML = filtered.map(p => `
+        <div class="search-result-item" data-name="${escapeHtml(p.name)}">${escapeHtml(p.name)} <span class="text-muted">(${escapeHtml(p.code || '')})</span></div>
+      `).join('');
+      resultsDiv.querySelectorAll('.search-result-item[data-name]').forEach(el => {
+        el.addEventListener('click', () => {
+          selectedEventPersons.push(el.dataset.name);
+          renderEventPersonTags();
+          searchInput.value = '';
+          resultsDiv.classList.add('hidden');
+        });
+      });
+    }
+    resultsDiv.classList.remove('hidden');
+  };
+
+  searchInput.addEventListener('focus', () => renderEventPersonMatches(searchInput.value.toLowerCase().trim()));
+  searchInput.addEventListener('input', () => {
+    renderEventPersonMatches(searchInput.value.toLowerCase().trim());
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.searchable-multi-select')) {
+      resultsDiv.classList.add('hidden');
+    }
+  });
+}
+
+function renderEventPersonTags() {
+  const container = document.getElementById('event-selected-tags');
+  container.innerHTML = selectedEventPersons.map(name => `
+    <span class="tag-chip">${escapeHtml(name)} <span class="remove-tag" onclick="removeEventPerson('${escapeJsArg(name)}')">&times;</span></span>
+  `).join('');
+}
+
+function removeEventPerson(name) {
+  selectedEventPersons = selectedEventPersons.filter(p => p !== name);
+  renderEventPersonTags();
+}
+
+// --- LONG PRESS & ACTION MODAL ---
+function addLongPressHandler(element, callback) {
+  let pressTimer = null;
+  let startX = 0;
+  let startY = 0;
+
+  const start = (e) => {
+    if (e.target && e.target.closest('button, input, textarea, select, a, .rel-link, .clickable-photo')) return;
+    if (e.touches && e.touches.length) {
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+    }
+    pressTimer = setTimeout(() => {
+      pressTimer = null;
+      callback();
+    }, 550);
+  };
+
+  const move = (e) => {
+    if (!pressTimer || !e.touches || !e.touches.length) return;
+    const dx = Math.abs(e.touches[0].clientX - startX);
+    const dy = Math.abs(e.touches[0].clientY - startY);
+    if (dx > 12 || dy > 12) {
+      clearTimeout(pressTimer);
+      pressTimer = null;
+    }
+  };
+
+  const cancel = () => {
+    if (pressTimer) {
+      clearTimeout(pressTimer);
+      pressTimer = null;
+    }
+  };
+
+  element.addEventListener('touchstart', start, { passive: true });
+  element.addEventListener('touchmove', move, { passive: true });
+  element.addEventListener('touchend', cancel);
+  element.addEventListener('touchcancel', cancel);
+  element.addEventListener('mousedown', start);
+  element.addEventListener('mouseup', cancel);
+  element.addEventListener('mouseleave', cancel);
+}
+
+function openActionModal(storeName, item) {
+  selectedLongPressItem = { storeName, item };
+  const titleEl = document.getElementById('action-modal-title');
+  const dupBtn = document.getElementById('action-duplicate-btn');
+  const editBtn = document.getElementById('action-edit-btn');
+  const deleteBtn = document.getElementById('action-delete-btn');
+  const createEventBtn = document.getElementById('action-create-event-btn');
+  const hideAspectBtn = document.getElementById('action-hide-aspect-btn');
+  const sortModeBtn = document.getElementById('action-sort-mode-btn');
+
+  createEventBtn?.classList.add('hidden');
+  hideAspectBtn?.classList.add('hidden');
+  sortModeBtn?.classList.add('hidden');
+
+  if (storeName === 'aspect') {
+    if (titleEl) titleEl.textContent = `Aspect: ${item.name}`;
+    editBtn?.classList.add('hidden');
+    dupBtn?.classList.add('hidden');
+    deleteBtn?.classList.add('hidden');
+    hideAspectBtn?.classList.remove('hidden');
+    sortModeBtn?.classList.remove('hidden');
+    document.getElementById('action-modal').classList.remove('hidden');
+    return;
+  }
+
+  editBtn?.classList.remove('hidden');
+  deleteBtn?.classList.remove('hidden');
+
+  if (storeName === 'dayLog') {
+    if (titleEl) titleEl.textContent = `Log Entry (${item.entry?.label || 'General'})`;
+  } else if (storeName === 'personNote') {
+    if (titleEl) titleEl.textContent = 'Note Options';
+  } else if (storeName === 'people') {
+    if (titleEl) titleEl.textContent = item.name || 'Person Options';
+    createEventBtn?.classList.remove('hidden');
+  } else if (storeName === 'tasks') {
+    if (titleEl) titleEl.textContent = item.title || 'Task Options';
+    sortModeBtn?.classList.remove('hidden');
+  } else if (storeName === 'reminders') {
+    if (titleEl) titleEl.textContent = item.title || 'Reminder Options';
+    sortModeBtn?.classList.remove('hidden');
+  } else {
+    if (titleEl) titleEl.textContent = item.title || item.name || item.type || 'Item Options';
+  }
+
+  if (dupBtn) {
+    dupBtn.classList.toggle('hidden', storeName !== 'reminders');
+  }
+
+  document.getElementById('action-modal').classList.remove('hidden');
+}
+
+function handleLongPressCreateEvent() {
+  if (!selectedLongPressItem || selectedLongPressItem.storeName !== 'people') return;
+  const person = selectedLongPressItem.item;
+  document.getElementById('action-modal').classList.add('hidden');
+
+  document.querySelectorAll('.tab-btn').forEach(t => t.classList.remove('active'));
+  document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+  const eventsTabBtn = document.querySelector('.tab-btn[data-tab="events"]');
+  if (eventsTabBtn) eventsTabBtn.classList.add('active');
+  activeTab = 'events';
+  document.getElementById('tab-events')?.classList.add('active');
+
+  resetEventForm();
+  if (person && person.name) {
+    selectedEventPersons = [person.name];
+    renderEventPersonTags();
+  }
+  document.getElementById('event-modal')?.classList.remove('hidden');
+  renderEvents();
+}
+
+async function handleLongPressHideAspect() {
+  if (!selectedLongPressItem || selectedLongPressItem.storeName !== 'aspect') return;
+  const aspectName = selectedLongPressItem.item.name;
+  document.getElementById('action-modal').classList.add('hidden');
+  if (aspectName && !hiddenAspects.includes(aspectName)) {
+    hiddenAspects.push(aspectName);
+    await setMeta('hiddenAspects', hiddenAspects);
+  }
+  if (currentAspect === aspectName) {
+    currentAspect = 'All';
+  }
+  renderReminders();
+}
+
+function handleLongPressSortMode() {
+  if (!selectedLongPressItem) return;
+  const { storeName } = selectedLongPressItem;
+  document.getElementById('action-modal').classList.add('hidden');
+  if (storeName === 'tasks') {
+    isTaskReorderMode = true;
+    renderTasks();
+  } else if (storeName === 'reminders' || storeName === 'aspect') {
+    isReminderReorderMode = true;
+    renderReminders();
+  }
+}
+
+async function handleLongPressDuplicate() {
+  if (!selectedLongPressItem || selectedLongPressItem.storeName !== 'reminders') return;
+  const orig = selectedLongPressItem.item;
+  const copy = JSON.parse(JSON.stringify(orig));
+  delete copy.id;
+  copy.title = `${orig.title} (Copy)`;
+  if (Array.isArray(copy.occurrences)) {
+    copy.occurrences = copy.occurrences.map(occ => ({ date: occ.date, completed: false }));
+  } else {
+    copy.occurrences = generateReminderOccurrences(copy);
+  }
+  await saveItem('reminders', copy);
+  document.getElementById('action-modal').classList.add('hidden');
+  renderReminders();
+  renderHome();
+}
+
+async function handleLongPressDelete() {
+  if (!selectedLongPressItem) return;
+  const { storeName, item } = selectedLongPressItem;
+
+  if (storeName === 'dayLog') {
+    const rec = await getDayLog(item.date);
+    const entries = normalizeDayLogEntries(rec);
+    entries.splice(item.index, 1);
+    if (entries.length) {
+      await putDayLogRecord({ date: item.date, secDateKey: item.secDateKey, entries });
+    } else {
+      await deleteDayLogRecord(item.date);
+    }
+    document.getElementById('action-modal').classList.add('hidden');
+    renderJournal();
+    if (!document.getElementById('day-details-modal').classList.contains('hidden') && activeDayModalDateStr === item.date) {
+      const dObj = parseLocalDate(item.date);
+      await showDayDetails(getDayNameFromDate(dObj), item.date, null, null, null, dObj);
+    }
+    return;
+  }
+
+  if (storeName === 'personNote') {
+    const people = await getAll('people');
+    const person = people.find(p => p.id == item.personId);
+    if (person) {
+      const notesList = getNormalizedPersonNotes(person);
+      notesList.splice(item.index, 1);
+      person.notesList = notesList;
+      person.notes = notesList.map(n => n.text).join('\n');
+      await saveItem('people', person);
+      renderPeople();
+      if (!document.getElementById('person-details-modal').classList.contains('hidden')) {
+        await showPersonDetails(person.id);
+      }
+    }
+    document.getElementById('action-modal').classList.add('hidden');
+    return;
+  }
+
+  if (storeName === 'people') {
+    const reminders = await getAll('reminders');
+    const linkedRem = reminders.find(r => String(r.linkedPersonId) === String(item.id));
+    if (linkedRem) {
+      await deleteItem('reminders', linkedRem.id);
+    }
+    const allPeople = await getAll('people');
+    const delIdStr = String(item.id);
+    for (const other of allPeople) {
+      if (String(other.id) !== delIdStr && Array.isArray(other.relationships)) {
+        const cleaned = other.relationships.filter(r => String(r.targetId) !== delIdStr);
+        if (cleaned.length !== other.relationships.length) {
+          other.relationships = cleaned;
+          await saveItem('people', other);
+        }
+      }
+    }
+  }
+
+  await deleteItem(storeName, item.id);
+  document.getElementById('action-modal').classList.add('hidden');
+  renderAll();
+}
+
+async function handleLongPressEdit() {
+  if (!selectedLongPressItem) return;
+  const { storeName, item } = selectedLongPressItem;
+  document.getElementById('action-modal').classList.add('hidden');
+
+  if (storeName === 'dayLog') {
+    if (activeTab === 'journal') {
+      const rec = await getDayLog(item.date);
+      const entries = normalizeDayLogEntries(rec);
+      const targetEntry = entries[item.index];
+      if (!targetEntry) return;
+      const newLabel = prompt('Edit Label:', targetEntry.label || 'General');
+      if (newLabel === null) return;
+      const newText = prompt('Edit Log Entry:', targetEntry.text || '');
+      if (newText === null) return;
+      if (!newText.trim()) return;
+      entries[item.index] = {
+        ...targetEntry,
+        label: newLabel.trim() || 'General',
+        text: newText.trim(),
+        updatedAt: Date.now()
+      };
+      await putDayLogRecord({ date: item.date, secDateKey: item.secDateKey, entries });
+      await syncTaggedPeopleNotesFromLog(item.date, newText.trim());
+      renderPeople();
+      renderJournal();
+      return;
+    }
+
+    editingLogContext = { date: item.date, secDateKey: item.secDateKey, index: item.index };
+    const formEl = document.getElementById('new-day-log-form');
+    const labelEl = document.getElementById('new-day-log-label');
+    const ta = document.getElementById('new-day-log-textarea');
+    const saveBtn = document.getElementById('save-new-day-log-btn');
+    if (formEl && ta && saveBtn) {
+      formEl.classList.remove('hidden');
+      if (labelEl) labelEl.value = item.entry.label || 'General';
+      ta.value = item.entry.text;
+      ta.focus();
+      saveBtn.textContent = 'Update Log';
+      saveBtn.onclick = async () => {
+        const updatedText = ta.value.trim();
+        const updatedLabel = labelEl ? (labelEl.value.trim() || 'General') : 'General';
+        if (!updatedText) return;
+        const rec = await getDayLog(editingLogContext.date);
+        const entries = normalizeDayLogEntries(rec);
+        if (entries[editingLogContext.index]) {
+          entries[editingLogContext.index].text = updatedText;
+          entries[editingLogContext.index].label = updatedLabel;
+          entries[editingLogContext.index].updatedAt = Date.now();
+          await putDayLogRecord({ date: editingLogContext.date, secDateKey: editingLogContext.secDateKey, entries });
+          await syncTaggedPeopleNotesFromLog(editingLogContext.date, updatedText);
+        }
+        editingLogContext = null;
+        renderPeople();
+        renderJournal();
+        const dObj = parseLocalDate(item.date);
+        await showDayDetails(getDayNameFromDate(dObj), item.date, null, null, null, dObj);
+      };
+    }
+    return;
+  }
+
+  if (storeName === 'personNote') {
+    const people = await getAll('people');
+    const person = people.find(p => p.id == item.personId);
+    if (!person) return;
+    const notesList = getNormalizedPersonNotes(person);
+    const updatedText = prompt('Edit Note:', item.note.text);
+    if (updatedText !== null && updatedText.trim()) {
+      notesList[item.index].text = updatedText.trim();
+      person.notesList = notesList;
+      person.notes = notesList.map(n => n.text).join('\n');
+      await saveItem('people', person);
+      renderPeople();
+      if (!document.getElementById('person-details-modal').classList.contains('hidden')) {
+        await showPersonDetails(person.id);
+      }
+    }
+    return;
+  }
+
+  if (storeName === 'tasks') {
+    document.getElementById('task-modal-heading').textContent = 'Edit Task';
+    document.getElementById('task-id').value = item.id;
+    document.getElementById('task-title').value = item.title;
+    document.getElementById('task-assigned').value = item.assigned || '';
+    const p = (window.cachedPeople || []).find(person => person.id == item.assigned);
+    document.getElementById('task-assigned-search').value = p ? p.name : '';
+    setDropdownValue('task-project-search', 'task-project', item.project || 'Default Tasks');
+    setDropdownValue('task-subtype-search', 'task-subtype', item.subType || 'General');
+    document.getElementById('task-modal')?.classList.remove('hidden');
+  } else if (storeName === 'events') {
+    document.getElementById('event-modal-heading').textContent = 'Edit Event';
+    document.getElementById('event-id').value = item.id;
+    setDropdownValue('event-type-search', 'event-type', item.type || 'Birthday');
+    document.getElementById('event-date').value = item.date;
+    selectedEventPersons = item.persons ? [...item.persons] : [];
+    renderEventPersonTags();
+    document.getElementById('event-modal')?.classList.remove('hidden');
+  } else if (storeName === 'reminders') {
+    document.getElementById('reminder-modal-heading').textContent = 'Edit Reminder';
+    document.getElementById('reminder-id').value = item.id;
+    document.getElementById('reminder-title').value = item.title;
+    document.getElementById('reminder-start-date').value = item.startDate || '';
+    document.getElementById('reminder-end-date').value = item.endDate || DEFAULT_REMINDER_END_DATE;
+    setReminderModeToggle(getReminderMode(item));
+
+    const repeatsEnabled = item.repeats !== undefined ? Boolean(item.repeats) : true;
+    const repeatsToggle = document.getElementById('reminder-repeats-toggle');
+    if (repeatsToggle) repeatsToggle.checked = repeatsEnabled;
+    document.getElementById('reminder-repeat-options')?.classList.toggle('hidden', !repeatsEnabled);
+
+    const repeatMode = item.repeatMode || 'weekly';
+    setReminderRepeatMode(repeatMode);
+
+    let intervalVal = 1;
+    if (repeatMode === 'intervalDays' || repeatMode === 'days') {
+      intervalVal = item.intervalDays || item.repeatInterval || 1;
+    } else if (repeatMode === 'monthly') {
+      intervalVal = item.monthsInterval || item.repeatInterval || 1;
+    } else {
+      intervalVal = item.weeksInterval || item.repeatInterval || 1;
+    }
+    if (document.getElementById('reminder-repeat-interval')) {
+      document.getElementById('reminder-repeat-interval').value = intervalVal;
+    }
+
+    const startObj = parseLocalDate(item.startDate) || getTodayLocal();
+    populateMonthlyDayDropdown(item.monthlyDayOfMonth || startObj.getDate());
+    if (item.monthlyPattern === 'nthWeekday') {
+      document.getElementById('monthly-pattern-nth').checked = true;
+    } else {
+      document.getElementById('monthly-pattern-day').checked = true;
+    }
+    if (document.getElementById('monthly-week-num-select')) {
+      document.getElementById('monthly-week-num-select').value = String(item.monthlyWeekNum || 1);
+    }
+    if (document.getElementById('monthly-weekday-select')) {
+      document.getElementById('monthly-weekday-select').value = String(item.monthlyWeekday !== undefined ? item.monthlyWeekday : startObj.getDay());
+    }
+
+    setDropdownValue('reminder-aspect-search', 'reminder-aspect', item.aspect || 'Daily');
+    document.querySelectorAll('.day-chip').forEach(chip => {
+      const d = parseInt(chip.dataset.day, 10);
+      if (item.days && item.days.includes(d)) chip.classList.add('selected');
+      else chip.classList.remove('selected');
+    });
+    document.getElementById('reminder-modal')?.classList.remove('hidden');
+  } else if (storeName === 'people') {
+    isPersonDetailEditing = true;
+    personEditDraft = createPersonEditDraft(item);
+    await showPersonDetails(item.id);
+  }
+}
+
+// --- FOLDER BACKUP & AUTO DAILY BACKUP ---
 async function initBackupSystem() {
   try {
     const savedHandle = await getMeta('backupDirHandle');
@@ -5443,59 +5139,56 @@ async function initBackupSystem() {
       backupDirHandle = savedHandle;
     }
   } catch (err) {
-    console.warn('Backup folder handle load:', err);
+    console.warn('Backup handle restore skipped:', err);
   }
-  await refreshBackupStatusUI();
   await checkAndRunDailyAutoBackup();
 }
 
 async function refreshBackupStatusUI() {
-  const folderStatus = document.getElementById('backup-folder-status');
-  const lastRunStatus = document.getElementById('backup-last-run-status');
-  const lastDate = await getMeta('lastAutoBackupDate');
-  const savedFolderName = await getMeta('backupFolderName');
-
-  if (folderStatus) {
-    if (backupDirHandle) {
-      folderStatus.textContent = `Default folder: ${backupDirHandle.name}`;
-    } else if (savedFolderName) {
-      folderStatus.textContent = `Default folder: ${savedFolderName}`;
-    } else {
-      folderStatus.textContent = 'Default folder: Browser Downloads (or pick folder on Push)';
-    }
+  const folderEl = document.getElementById('backup-folder-status');
+  const lastRunEl = document.getElementById('backup-last-run-status');
+  if (folderEl) {
+    folderEl.textContent = backupDirHandle
+      ? `Default folder: ${backupDirHandle.name}`
+      : 'Default folder: Not set (will prompt on Push Backup)';
   }
-  if (lastRunStatus) {
-    lastRunStatus.textContent = `Last backup: ${lastDate || 'Never'}`;
+  if (lastRunEl) {
+    const lastRun = await getMeta('lastAutoBackupDate');
+    lastRunEl.textContent = `Last backup date: ${lastRun || 'Never'}`;
   }
 }
 
 async function buildFullBackupPayload() {
-  const [tasks, events, reminders, people, dayLogs, metaList] = await Promise.all([
-    getAll('tasks'),
-    getAll('events'),
-    getAll('reminders'),
-    getAll('people'),
-    getAll('dayLogs'),
-    getAll('meta')
-  ]);
-  const metaClean = {};
-  metaList.forEach(m => {
-    if (m.key !== 'backupDirHandle') {
-      metaClean[m.key] = m.value;
-    }
-  });
   return {
     app: appName,
-    appName,
-    appDescription,
-    version: 37,
+    version: 38,
     exportedAt: new Date().toISOString(),
-    data: { tasks, events, reminders, people, dayLogs, meta: metaClean }
+    meta: {
+      appName,
+      appDescription,
+      theme: currentTheme,
+      customEventTypes,
+      customTaskSubTypes,
+      hiddenAspects,
+      aspectOrder
+    },
+    tasks: await getAll('tasks'),
+    events: await getAll('events'),
+    reminders: await getAll('reminders'),
+    people: await getAll('people'),
+    dayLogs: await getAllDayLogs()
   };
 }
 
-function downloadJsonFile(jsonStr, filename) {
-  const blob = new Blob([jsonStr], { type: 'application/json' });
+async function writeBackupToDirectoryHandle(dirHandle, jsonString) {
+  const fileHandle = await dirHandle.getFileHandle(BACKUP_FILENAME, { create: true });
+  const writable = await fileHandle.createWritable();
+  await writable.write(jsonString);
+  await writable.close();
+}
+
+function downloadJsonFile(jsonString, filename) {
+  const blob = new Blob([jsonString], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -5506,45 +5199,57 @@ function downloadJsonFile(jsonStr, filename) {
 
 async function pushBackupToFolder(silent = false) {
   const payload = await buildFullBackupPayload();
-  const jsonStr = JSON.stringify(payload, null, 2);
+  const jsonString = JSON.stringify(payload, null, 2);
   const todayStr = toIsoDateStr(getTodayLocal());
 
-  try {
-    if (!backupDirHandle && window.showDirectoryPicker) {
-      if (silent) return false;
-      backupDirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
-      await setMeta('backupDirHandle', backupDirHandle);
-      await setMeta('backupFolderName', backupDirHandle.name);
-    }
-
-    if (backupDirHandle) {
+  if (typeof window.showDirectoryPicker === 'function') {
+    try {
+      if (!backupDirHandle) {
+        if (silent) return false;
+        backupDirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+        await setMeta('backupDirHandle', backupDirHandle);
+      }
       let perm = await backupDirHandle.queryPermission({ mode: 'readwrite' });
       if (perm !== 'granted') {
         if (silent) return false;
         perm = await backupDirHandle.requestPermission({ mode: 'readwrite' });
       }
-      if (perm === 'granted') {
-        const fileHandle = await backupDirHandle.getFileHandle(BACKUP_FILENAME, { create: true });
-        const writable = await fileHandle.createWritable();
-        await writable.write(jsonStr);
-        await writable.close();
+      if (perm !== 'granted') {
+        if (!silent) alert('Folder write permission was not granted.');
+        return false;
+      }
+      await writeBackupToDirectoryHandle(backupDirHandle, jsonString);
+      await setMeta('lastAutoBackupDate', todayStr);
+      await refreshBackupStatusUI();
+      if (!silent) alert(`Backup saved to "${backupDirHandle.name}/${BACKUP_FILENAME}".`);
+      return true;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return false;
+      console.error('Directory backup error:', err);
+      if (!silent) {
+        downloadJsonFile(jsonString, BACKUP_FILENAME);
         await setMeta('lastAutoBackupDate', todayStr);
         await refreshBackupStatusUI();
-        if (!silent) alert(`Backup saved to ${backupDirHandle.name}/${BACKUP_FILENAME}`);
-        return true;
       }
+      return false;
     }
-  } catch (err) {
-    if (err && err.name === 'AbortError') return false;
-    console.warn('Directory backup fallback to download:', err);
+  } else {
+    if (!silent) {
+      downloadJsonFile(jsonString, BACKUP_FILENAME);
+      await setMeta('lastAutoBackupDate', todayStr);
+      await refreshBackupStatusUI();
+      alert('Backup JSON downloaded (browser does not support persistent folder access).');
+    }
+    return false;
   }
+}
 
-  if (!silent) {
-    downloadJsonFile(jsonStr, BACKUP_FILENAME);
-    await setMeta('lastAutoBackupDate', todayStr);
-    await refreshBackupStatusUI();
-  }
-  return false;
+async function checkAndRunDailyAutoBackup() {
+  const todayStr = toIsoDateStr(getTodayLocal());
+  const lastRun = await getMeta('lastAutoBackupDate');
+  if (lastRun === todayStr) return;
+  if (!backupDirHandle) return;
+  await pushBackupToFolder(true);
 }
 
 function openShareBackupModal() {
@@ -5553,110 +5258,128 @@ function openShareBackupModal() {
 
 async function shareBackupFile() {
   const payload = await buildFullBackupPayload();
-  const jsonStr = JSON.stringify(payload, null, 2);
-  const file = new File([jsonStr], BACKUP_FILENAME, { type: 'application/json' });
+  const jsonString = JSON.stringify(payload, null, 2);
 
   try {
-    if (navigator.share) {
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({
-          title: `${appName} Backup`,
-          text: `${appName} workspace backup`,
-          files: [file]
-        });
-        return;
-      }
+    const file = new File([jsonString], BACKUP_FILENAME, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
       await navigator.share({
         title: `${appName} Backup`,
-        text: jsonStr
+        text: `${appName} backup JSON`,
+        files: [file]
       });
       return;
     }
   } catch (err) {
     if (err && err.name === 'AbortError') return;
-    console.warn('Web Share fallback to file download:', err);
+    console.warn('File share fallback:', err);
   }
 
-  downloadJsonFile(jsonStr, BACKUP_FILENAME);
+  if (navigator.share) {
+    try {
+      await navigator.share({
+        title: `${appName} Backup`,
+        text: jsonString
+      });
+      return;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+  }
+
+  downloadJsonFile(jsonString, BACKUP_FILENAME);
+  alert('Backup JSON downloaded to your device.');
 }
 
 async function updateDataFromBackup() {
-  try {
-    let file = null;
-    if (backupDirHandle) {
-      try {
-        let perm = await backupDirHandle.queryPermission({ mode: 'read' });
-        if (perm !== 'granted') {
-          perm = await backupDirHandle.requestPermission({ mode: 'read' });
-        }
-        if (perm === 'granted') {
-          const fh = await backupDirHandle.getFileHandle(BACKUP_FILENAME);
-          file = await fh.getFile();
-        }
-      } catch (_) {}
-    }
+  let rawText = null;
 
-    if (!file) {
-      file = await new Promise((resolve) => {
-        const input = document.createElement('input');
-        input.type = 'file';
-        input.accept = '.json,application/json';
-        input.onchange = () => resolve(input.files && input.files[0] ? input.files[0] : null);
-        input.click();
-      });
-    }
-
-    if (!file) return;
-    const rawText = await file.text();
-    const parsed = JSON.parse(rawText);
-    const data = parsed.data || parsed;
-
-    const storeNames = ['tasks', 'events', 'reminders', 'people', 'dayLogs'];
-    for (const sName of storeNames) {
-      if (Array.isArray(data[sName]) && db.objectStoreNames.contains(sName)) {
-        const tx = db.transaction(sName, 'readwrite');
-        const store = tx.objectStore(sName);
-        store.clear();
-        data[sName].forEach(item => store.put(item));
-        await new Promise(res => { tx.oncomplete = res; });
+  if (backupDirHandle && typeof backupDirHandle.getFileHandle === 'function') {
+    try {
+      let perm = await backupDirHandle.queryPermission({ mode: 'read' });
+      if (perm !== 'granted') {
+        perm = await backupDirHandle.requestPermission({ mode: 'read' });
       }
+      if (perm === 'granted') {
+        const fileHandle = await backupDirHandle.getFileHandle(BACKUP_FILENAME);
+        const file = await fileHandle.getFile();
+        rawText = await file.text();
+      }
+    } catch (_) {
+      rawText = null;
     }
+  }
 
-    if (data.meta && typeof data.meta === 'object') {
-      for (const [k, v] of Object.entries(data.meta)) {
-        if (k !== 'backupDirHandle') {
-          await setMeta(k, v);
-        }
+  if (!rawText) {
+    rawText = await new Promise((resolve) => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.json,application/json';
+      input.onchange = async (e) => {
+        const f = e.target.files[0];
+        if (!f) return resolve(null);
+        resolve(await f.text());
+      };
+      input.click();
+    });
+  }
+
+  if (!rawText) return;
+
+  try {
+    const data = JSON.parse(rawText);
+    if (data.meta) {
+      if (data.meta.appName || data.meta.appDescription) {
+        applyAppBranding(data.meta.appName, data.meta.appDescription);
+        await setMeta('appName', appName);
+        await setMeta('appDescription', appDescription);
       }
       if (data.meta.theme) {
         await applyTheme(data.meta.theme);
       }
-      if (data.meta.appName || data.meta.appDescription) {
-        applyAppBranding(data.meta.appName, data.meta.appDescription);
+      if (Array.isArray(data.meta.customEventTypes)) {
+        customEventTypes = data.meta.customEventTypes;
+        await setMeta('customEventTypes', customEventTypes);
       }
       if (Array.isArray(data.meta.customTaskSubTypes)) {
-        customTaskSubTypes = [...new Set(data.meta.customTaskSubTypes)];
+        customTaskSubTypes = data.meta.customTaskSubTypes;
+        await setMeta('customTaskSubTypes', customTaskSubTypes);
       }
       if (Array.isArray(data.meta.hiddenAspects)) {
-        hiddenAspects = [...new Set(data.meta.hiddenAspects)];
+        hiddenAspects = data.meta.hiddenAspects;
+        await setMeta('hiddenAspects', hiddenAspects);
       }
       if (Array.isArray(data.meta.aspectOrder)) {
-        aspectOrder = [...new Set(data.meta.aspectOrder)];
+        aspectOrder = data.meta.aspectOrder;
+        await setMeta('aspectOrder', aspectOrder);
       }
+    }
+
+    for (const storeName of ['tasks', 'events', 'reminders', 'people']) {
+      if (!Array.isArray(data[storeName])) continue;
+      await new Promise((resolve) => {
+        const tx = db.transaction(storeName, 'readwrite');
+        const store = tx.objectStore(storeName);
+        store.clear();
+        data[storeName].forEach(item => store.put(item));
+        tx.oncomplete = () => resolve();
+      });
+    }
+
+    if (Array.isArray(data.dayLogs)) {
+      await new Promise((resolve) => {
+        const tx = db.transaction('dayLogs', 'readwrite');
+        const store = tx.objectStore('dayLogs');
+        store.clear();
+        data.dayLogs.forEach(item => store.put(item));
+        tx.oncomplete = () => resolve();
+      });
     }
 
     renderAll();
     alert('Data successfully updated from backup.');
   } catch (err) {
-    console.error('Update from backup error:', err);
-    alert('Unable to read backup file. Please select a valid backup JSON.');
-  }
-}
-
-async function checkAndRunDailyAutoBackup() {
-  const todayStr = toIsoDateStr(getTodayLocal());
-  const lastDate = await getMeta('lastAutoBackupDate');
-  if (lastDate !== todayStr && backupDirHandle) {
-    await pushBackupToFolder(true);
+    console.error('Backup restore error:', err);
+    alert('Invalid backup JSON file.');
   }
 }
